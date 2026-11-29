@@ -1,0 +1,21 @@
+Build a single-page landing page for Latch, an open-source webhook reliability platform. Tagline: "every webhook lands."
+
+What Latch does: it sits in front of your server, accepts incoming webhooks from providers like Paystack, Flutterwave and Stripe, stores each one durably before acknowledging it, then delivers it to your server with retries, deduplication, replay and a dead-letter queue. Built with Node, TypeScript, Postgres and Redis. The project is in active development, so do not claim users, uptime or performance numbers.
+
+Design direction: take inspiration from fly.io's landing page. That means a confident, plain-spoken developer voice, a big bold headline, real code or terminal output shown in the hero, a strong single accent color, and a bit of personality. Do not copy their layout, illustrations or branding.
+
+Sections:
+1. Hero: headline "Every webhook lands.", one sentence of subtext, and a terminal-style block showing an event failing twice with 502 and then delivered with 200, with realistic timestamps and retry delays.
+2. How it works: three short steps (receive, store, deliver), written in plain language.
+3. What you get: retries with backoff, dedupe, replay, dead-letter queue, signature verification, circuit breaker. One line each, as a simple list or table.
+4. Footer: a prominent "View on GitHub" button linking to https://github.com/TG199/latch, plus a short "open source, in development" note.
+
+Avoid:
+- Generic AI-landing-page patterns: purple-to-blue gradient blobs, glassmorphism, floating 3D shapes, a grid of identical icon cards.
+- Emojis anywhere.
+- Fake testimonials, customer logos, stats, or pricing.
+- Buzzwords like "revolutionize", "seamless", "supercharge", "next-gen".
+- Marketing filler. Every sentence should say something specific about what Latch does.
+- Using Inter or another default font for everything. Pick one distinctive display font and one readable body font, plus a monospace font for code.
+
+Technical: plain HTML and CSS with minimal JavaScript, no framework, fully responsive, supports light and dark mode, accessible (semantic HTML, good contrast, visible focus states), fast to load, no external image dependencies.
