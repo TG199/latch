@@ -1,0 +1,41 @@
+{
+  "name": "latch",
+  "version": "1.0.0",
+  "description": "",
+  "main": "index.js",
+  "scripts": {
+    "build": "tsc",
+    "start": "npm run build && nodemon dist/app.js",
+    "db:migrate": "npm run build && npm dist/db/migrate.js",
+    "db:seed": "npm run build && node dist/db/seed.js"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/TG199/latch.git"
+  },
+  "keywords": [],
+  "author": "",
+  "license": "ISC",
+  "type": "module",
+  "bugs": {
+    "url": "https://github.com/TG199/latch/issues"
+  },
+  "homepage": "https://github.com/TG199/latch#readme",
+  "dependencies": {
+    "cors": "^2.8.6",
+    "dotenv": "^18.0.10",
+    "express": "^5.3.0",
+    "nodemon": "^3.1.14",
+    "pg": "^8.23.1",
+    "pino": "^10.4.0",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@tsconfig/node20": "^20.1.11",
+    "@types/cors": "^2.8.19",
+    "@types/express": "^5.0.6",
+    "@types/node": "^26.6.11",
+    "@types/pg": "^8.23.1",
+    "typescript": "^7.0.2"
+  }
+}
