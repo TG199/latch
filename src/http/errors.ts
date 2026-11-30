@@ -1,6 +1,6 @@
 export type ErrorCode = 
     | "VALIDATION_ERROR"
-    | "UNAUTHORIZED_ERROR"
+    | "UNAUTHORIZED"
     | "FORBIDDEN"
     | "NOT_FOUND"
     | "MALFORMED_JSON"
