@@ -64,5 +64,5 @@ export const logger = {
   info: (msg: string, context?: LogContext): void =>
     write("info", msg, context),
   debug: (msg: string, context?: LogContext): void =>
-    write("info", msg, context),
+    write("debug", msg, context),
 };

@@ -23,18 +23,10 @@ const asInt = (name: string, fallback: number): number => {
     return fail(`${name} must be an integer, received "${raw}"`);
   }
 
+  if (parsed < 1 || parsed > 10000)
+    return fail(`{parsed} must be greater than 0 or less than 10000`);
+
   return parsed;
-};
-
-const asBool = (name: string, fallback: boolean): boolean => {
-  const raw = process.env[name];
-
-  if (raw === undefined || raw.trim() === "") return fallback;
-
-  if (raw === "true" || raw === "1") return true;
-  if (raw === "false" || raw === "0") return false;
-
-  return fail(`${name} must be true or false, received "${raw}"`);
 };
 
 const LOG_LEVELS = ["error", "warn", "info", "debug", "silent"] as const;
@@ -55,12 +47,6 @@ const asLogLevel = (name: string, fallback: LogLevel): LogLevel => {
 const nodeEnv = process.env.NODE_ENV ?? "development";
 const isProduction = nodeEnv === "production";
 
-const jwtSecret = required("JWT_SECRET");
-
-if (isProduction && jwtSecret.length < 32) {
-  fail("JWT_SECRET must be at least 32 characters in production");
-}
-
 const trustProxy = asInt("TRUST_PROXY_HOPS", isProduction ? 1 : 0);
 
 export const config = {
@@ -68,13 +54,9 @@ export const config = {
   isProduction,
   port: asInt("PORT", 5000),
   databaseUrl: required("DATABASE_URL"),
-  jwtSecret,
-  jwtExpiresIn: process.env.JWT_EXPIRES_IN ?? "15m",
-  loglevel: asLogLevel("LOG_LEVEL", isProduction ? "info" : "debug"),
+  logLevel: asLogLevel("LOG_LEVEL", isProduction ? "info" : "debug"),
   trustProxy,
-  bcryptRounds: asInt("BCRYPT_ROUNDS", isProduction ? 12 : 10),
-  cache: {
-    enabled: asBool("CACHE_ENABLED", true),
+  redis: {
     url: process.env.REDIS_URL ?? "redis://127.0.0.1:6379",
   },
 } as const;

@@ -3,14 +3,14 @@ import { createClient } from "redis";
 import { config } from "../config/env.js";
 import { logger } from "../logger.js";
 
-const createRedisClient = () => 
-    createClient({
-        url: config.redis.url,
-        socket: {
-            reconnectStrategy: (retries: number): number | false =>
-                Math.min(retries * 100, 3_000),
-        },
-    });
+const createRedisClient = () =>
+  createClient({
+    url: config.redis.url,
+    socket: {
+      reconnectStrategy: (retries: number): number | false =>
+        Math.min(retries * 100, 3_000),
+    },
+  });
 
 type RedisClient = ReturnType<typeof createRedisClient>;
 
@@ -20,94 +20,91 @@ let warned = false;
 let started = false;
 
 const warn = (err: unknown): void => {
-    if (warned) return;
-    warned = true;
-    logger.warn("redis unavailable, falling to database", { err });
+  if (warned) return;
+  warned = true;
+  logger.warn("redis unavailable, falling to database", { err });
 };
 
 const reset = (): void => {
-    warned = false;
+  warned = false;
 };
 
-const connected = (): RedisClient | undefined => 
-    client?.isReady === true ? client : undefined;
+const connected = (): RedisClient | undefined =>
+  client?.isReady === true ? client : undefined;
 
 export const startCache = (): Promise<void> => {
-    if (started) return connectPromise ?? Promise.resolve();
-    started = true;
+  if (started) return connectPromise ?? Promise.resolve();
+  started = true;
 
-    const next = createRedisClient();
+  const next = createRedisClient();
 
-    next.on("error", warn);
-    next.on("ready", reset);
+  next.on("error", warn);
+  next.on("ready", reset);
 
-    client = next;
+  client = next;
 
-    connectPromise = next.connect().then(
-        () => undefined,
-        (err) => warn(err),
-    );
-    return connectPromise;
+  connectPromise = next.connect().then(
+    () => undefined,
+    (err) => warn(err),
+  );
+  return connectPromise;
 };
 
-
-export const isCacheReady = (): boolean => 
-    connected() !== undefined;
+export const isCacheReady = (): boolean => connected() !== undefined;
 
 export const getFromRedis = async (key: string): Promise<string | null> => {
-    const redis = connected();
+  const redis = connected();
 
-    if (redis === undefined) return null;
+  if (redis === undefined) return null;
 
-    try {
-        return await.redis.get(key);
-    } catch (err) {
-        warn(err);
-        return null;
-    }
+  try {
+    return await redis.get(key);
+  } catch (err) {
+    warn(err);
+    return null;
+  }
 };
 
 export const setInRedis = async (
-    key: string,
-    value: string,
-    ttlSeconds: number,
+  key: string,
+  value: string,
+  ttlSeconds: number,
 ): Promise<void> => {
-    const redis = connected();
-    if (redis === undefined) return;
+  const redis = connected();
+  if (redis === undefined) return;
 
-    try {
-        await redis.set(key, value, {
-            expiration: { type: "EX", value: ttlSeconds},
-        });
-    } catch (err) {
-        warn(err);
-    }
+  try {
+    await redis.set(key, value, {
+      expiration: { type: "EX", value: ttlSeconds },
+    });
+  } catch (err) {
+    warn(err);
+  }
 };
 
 export const deleteFromRedis = async (...keys: string[]): Promise<void> => {
-    const redis = connected();
+  const redis = connected();
 
-    if (redis === undefined || keys.length === 0) return;
+  if (redis === undefined || keys.length === 0) return;
 
-    try {
-        await redis.del(keys);
-    } catch(err) {
-        warn(err);
-    }
+  try {
+    await redis.del(keys);
+  } catch (err) {
+    warn(err);
+  }
 };
 
 export const stopCache = async (): Promise<void> => {
-    if (client === undefined) return;
+  if (client === undefined) return;
 
-    const closing = client;
-    client = undefined;
-    connectPromise = undefined;
-    started = false;
+  const closing = client;
+  client = undefined;
+  connectPromise = undefined;
+  started = false;
 
-    try {
-        await closing.quit();
-    } catch {
-        closing.destroy();
-    }
-
-};  
+  try {
+    await closing.quit();
+  } catch {
+    closing.destroy();
+  }
+};
