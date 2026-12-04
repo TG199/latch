@@ -1,21 +1,27 @@
+export type Env = Record<string, string | undefined>;
+
 const fail = (message: string): never => {
   throw new Error(`Invalid configuration: ${message}`);
 };
 
-const required = (name: string): string => {
-  const value = process.env[name];
-
-  if (value === undefined || value.trim() === "") {
-    return fail(`${name} is required but was not set`);
-  }
-
-  return value;
+const present = (env: Env, name: string): string | undefined => {
+  const raw = env[name];
+  return raw === undefined || raw.trim() === "" ? undefined : raw;
 };
 
-const asInt = (name: string, fallback: number): number => {
-  const raw = process.env[name];
+const required = (env: Env, name: string): string =>
+  present(env, name) ?? fail(`${name} is required but was not set`);
 
-  if (raw === undefined || raw.trim() === "") return fallback;
+const asInt = (
+  env: Env,
+  name: string,
+  fallback: number,
+  min: number,
+  max: number,
+): number => {
+  const raw = present(env, name);
+
+  if (raw === undefined) return fallback;
 
   const parsed = Number(raw);
 
@@ -23,40 +29,64 @@ const asInt = (name: string, fallback: number): number => {
     return fail(`${name} must be an integer, received "${raw}"`);
   }
 
-  if (parsed < 1 || parsed > 10000)
-    return fail(`{parsed} must be greater than 0 or less than 10000`);
+  if (parsed < min || parsed > max) {
+    return fail(
+      `${name} must be between ${min} and ${max}, received ${parsed}`,
+    );
+  }
 
   return parsed;
 };
 
-const LOG_LEVELS = ["error", "warn", "info", "debug", "silent"] as const;
-export type LogLevel = (typeof LOG_LEVELS)[number];
+const asEnum = <T extends string>(
+  env: Env,
+  name: string,
+  allowed: readonly T[],
+  fallback: T,
+): T => {
+  const raw = present(env, name);
 
-const asLogLevel = (name: string, fallback: LogLevel): LogLevel => {
-  const raw = process.env[name];
+  if (raw === undefined) return fallback;
 
-  if (raw === undefined || raw.trim() === "") return fallback;
+  const match = allowed.find((value) => value === raw);
 
-  if ((LOG_LEVELS as readonly string[]).includes(raw)) return raw as LogLevel;
+  if (match !== undefined) return match;
 
   return fail(
-    `${name} must be one of ${LOG_LEVELS.join(", ")}, received "${raw}"`,
+    `${name} must be one of ${allowed.join(", ")}, received "${raw}"`,
   );
 };
 
-const nodeEnv = process.env.NODE_ENV ?? "development";
-const isProduction = nodeEnv === "production";
+const NODE_ENVS = ["development", "test", "production"] as const;
 
-const trustProxy = asInt("TRUST_PROXY_HOPS", isProduction ? 1 : 0);
+const LOG_LEVELS = ["error", "warn", "info", "debug", "silent"] as const;
 
-export const config = {
-  nodeEnv,
-  isProduction,
-  port: asInt("PORT", 5000),
-  databaseUrl: required("DATABASE_URL"),
-  logLevel: asLogLevel("LOG_LEVEL", isProduction ? "info" : "debug"),
-  trustProxy,
-  redis: {
-    url: process.env.REDIS_URL ?? "redis://127.0.0.1:6379",
-  },
-} as const;
+export type LogLevel = (typeof LOG_LEVELS)[number];
+
+export const loadConfig = (env: Env) => {
+  const nodeEnv = asEnum(env, "NODE_ENV", NODE_ENVS, "development");
+  const isProduction = nodeEnv === "production";
+
+  return {
+    nodeEnv,
+    isProduction,
+    port: asInt(env, "PORT", 5000, 1, 65535),
+    databaseUrl: required(env, "DATABASE_URL"),
+    logLevel: asEnum(
+      env,
+      "LOG_LEVEL",
+      LOG_LEVELS,
+      isProduction ? "info" : "debug",
+    ),
+    trustProxy: asInt(env, "TRUST_PROXY_HOPS", isProduction ? 1 : 0, 0, 10),
+    redis: {
+      url: isProduction
+        ? required(env, "REDIS_URL")
+        : (present(env, "REDIS_URL") ?? "redis://127.0.0.1:6379"),
+    },
+  } as const;
+};
+
+export type Config = ReturnType<typeof loadConfig>;
+
+export const config: Config = loadConfig(process.env);
