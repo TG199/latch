@@ -1,9 +1,18 @@
 import express from "express";
 import type { Router } from "express";
 
-import { getLiveness } from "../controllers/health.controllers.js";
+import {
+  getLiveness,
+  createReadinessHandler,
+} from "../controllers/health.controllers.js";
 
-export const healthRouter: Router = express.Router();
+import type { HealthChecks } from "../controllers/health.controllers.js";
 
-healthRouter.get("/live", getLiveness);
-healthRouter.get("/ready", getReadiness);
+export const createHealthRouter = (checks: HealthChecks): Router => {
+  const router = express.Router();
+
+  router.get("/live", getLiveness);
+  router.get("/ready", createReadinessHandler(checks));
+
+  return router;
+};

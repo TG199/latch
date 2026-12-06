@@ -1,7 +1,7 @@
 import type { Server } from "node:http";
 
 import { app } from "./app.js";
-import { config } from "./confg/env.js";
+import { config } from "./config/env.js";
 import { pool } from "./db/pool.js";
 import { logger } from "./logger.js";
 
