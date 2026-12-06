@@ -21,10 +21,10 @@ async (
   _req: Request,
   res: Response<ReadinessBody>,
 ): Promise<void> => {
-  const database = await checks.database().catch(() => false);
+  const databaseUp = await checks.database().catch(() => false);
 
-  res.status(ready ? 200 : 503).json({
-    status: ready ? "ready" : "not_ready",
+  res.status(databaseUp ? 200 : 503).json({
+    status: databaseUp ? "ready" : "not_ready",
     uptime: process.uptime(),
     checks: {
       database: databaseUp ? "up" : "down" },
