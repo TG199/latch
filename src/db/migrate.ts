@@ -17,7 +17,7 @@ const FILE_PATTERN = /^\d{3,}_[a-z0-9_]+\.sql$/;
 const listMigrationFiles = async (): Promise<string[]> => {
   const entries = await readdir(MIGRATIONS_DIR);
 
-  const files = entries.filter((name) => name.ensdWith(".sql")).sort();
+  const files = entries.filter((name) => name.endsWith(".sql")).sort();
 
   for (const file of files) {
     if (!FILE_PATTERN.test(file)) {
@@ -58,7 +58,7 @@ const runMigrations = async (): Promise<void> => {
       try {
         await client.query("BEGIN");
         await client.query(sql);
-        await cleint.query(
+        await client.query(
           "INSERT INTO schema_migrations (version) VALUES ($1)",
           [file],
         );

@@ -1,7 +1,8 @@
 import type { NextFunction, Request, Response } from "express";
 
 import { logger } from "../logger.js";
-import { ApiError, toErrorBody } from "./error.js";
+import { ApiError, toErrorBody } from "./errors.js";
+import type { ErrorBody } from "./errors.js";
 
 export const errorHandler = (
   err: unknown,

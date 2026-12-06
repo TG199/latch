@@ -1,11 +1,16 @@
 import type { Server } from "node:http";
 
-import { app } from "./app.js";
+import { createApp } from "./app.js";
 import { config } from "./config/env.js";
+import { checkDatabase } from "./db/health.js";
 import { pool } from "./db/pool.js";
 import { logger } from "./logger.js";
 
 const SHUTDOWN_TIMEOUT_MS = 10_000;
+const app = createApp({
+    checks: { database: checkDatabase },
+    trustProxy: config.trustProxy,
+});
 
 const server: Server = app.listen(config.port, (): void => {
   logger.info("server listening", { port: config.port });

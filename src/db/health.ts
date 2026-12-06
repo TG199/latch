@@ -6,7 +6,7 @@ const withTimeout = async <T>(
   promise: Promise<T>,
   ms: number,
 ): Promise<T | undefined> => {
-  let timer: NodeJs.Timeout | undefined;
+  let timer: NodeJS.Timeout | undefined;
 
   const timeout = new Promise<undefined>((resolve) => {
     timer = setTimeout(() => resolve(undefined), ms);
