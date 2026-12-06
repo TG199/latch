@@ -1,68 +1,32 @@
 import type { Request, Response } from "express";
-import { query } from "../db/pool.js";
 
-type DependencyState = "up" | "down" | "disabled";
+export type HealthChecks = {
+    database: () => Promise<boolean>;
+};
 
 type ReadinessBody = {
   status: "ready" | "not_ready";
   uptime: number;
   checks: {
-    database: DependencyState;
-    cache: DependencyState;
+    database: "up" | "down";
   };
-};
-
-const DB_PROBE_TIMEOUT_MS = 2_000;
-
-const withTimeout = async <T>(
-  promise: Promise<T>,
-  ms: number,
-): Promise<T | undefined> => {
-  let timer: NodeJS.Timeout | undefined;
-
-  const timeout = new Promise<undefined>((resolve) => {
-    timer = setTimeout(() => resolve(undefined), ms);
-    timer.unref();
-  });
-
-  try {
-    return await Promise.race([promise, timeout]);
-  } finally {
-    if (timer !== undefined) clearTimeout(timer);
-  }
-};
-
-const databaseState = async (): Promise<DependencyState> => {
-  try {
-    const result = await withTimeout(query("SELECT 1"), DB_PROBE_TIMEOUT_MS);
-    return result === undefined ? "down" : "up";
-  } catch {
-    return "down";
-  }
-};
-
-const cacheState = (): DependencyState => {
-  return isCacheReady() ? "up" : "down";
 };
 
 export const getLiveness = (_req: Request, res: Response): void => {
   res.json({ status: "ok", uptime: process.uptime() });
 };
 
-export const getReadiness = async (
+export const createReadinessHandler = (checks: HealthChecks) => 
+async (
   _req: Request,
   res: Response<ReadinessBody>,
 ): Promise<void> => {
-  const database = await databaseState();
-
-  const ready = database === "up";
+  const database = await checks.database().catch(() => false);
 
   res.status(ready ? 200 : 503).json({
     status: ready ? "ready" : "not_ready",
     uptime: process.uptime(),
     checks: {
-      database,
-      cache: cacheState(),
-    },
-  });
+      database: databaseUp ? "up" : "down" },
+  }),
 };
