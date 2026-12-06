@@ -1,0 +1,64 @@
+name: CI
+
+on:
+  pull_request:
+    paths-ignore:
+      - "site/**"
+  push:
+    branches: [main]
+    paths-ignore:
+      - "site/**"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  checks:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run lint
+      - run: npm run format:check
+      - run: npm run typecheck
+      - run: npm test
+
+  migrations:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_USER: latch
+          POSTGRES_PASSWORD: ci-password
+          POSTGRES_DB: latch_db
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U latch -d latch_db"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
+    env:
+      DATABASE_URL: postgres://latch:ci-password@127.0.0.1:5432/latch_db
+      LOG_LEVEL: info
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run build
+      - name: Apply migrations to a fresh database
+        run: node dist/db/migrate.js
+      - name: Apply again to prove they are repeatable
+        run: node dist/db/migrate.js
