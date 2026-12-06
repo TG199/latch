@@ -8,7 +8,7 @@ x-logging: &default-logging
 services:
   postgres:
     image: postgres:17-alpine
-    port:
+    ports:
       - "127.0.0.1:5432:5432"
     logging: *default-logging
     restart: unless-stopped
@@ -27,12 +27,12 @@ services:
 
   redis:
     image: redis:7-alpine
-    port:
+    ports:
       - "127.0.0.1:6379:6379"
     logging: *default-logging
     command: ["redis-server", "--appendonly", "yes"]
     volumes:
-      - redis-data:/data
+      - redis_data:/data
     healthcheck:
       test: ["CMD", "redis-cli", "ping"]
       interval: 3s
@@ -42,4 +42,4 @@ services:
 
 volumes:
   postgres_data:
-  redis-data:
+  redis_data:
