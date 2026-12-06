@@ -5,7 +5,7 @@
   "main": "index.js",
   "scripts": {
     "typecheck": "tsc --noEmit",
-    "dev": "npm run build && nodemon dist/app.js",
+    "dev": "npm run typecheck && nodemon dist/app.js",
     "test": "node --experimental-vm-modules ./node_modules/jest/bin/jest.js",
     "migrate": "node --env-file=.env dist/db/migrate.js",
     "lint": "oxlint",
