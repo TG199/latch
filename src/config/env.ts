@@ -84,6 +84,7 @@ export const loadConfig = (env: Env) => {
         ? required(env, "REDIS_URL")
         : (present(env, "REDIS_URL") ?? "redis://127.0.0.1:6379"),
     },
+    encryption_key: required(env, "ENCRYPTION_KEY"),
   } as const;
 };
 
