@@ -93,3 +93,34 @@ Postgres advisory lock so two runners cannot overlap.
 tables.
 
 **Reversal cost.** Low.
+## 2026-12-07: Untrusted-side tables
+
+**Decision.** Anything controlled by an outsider lives in its own table:
+`event_payloads` (body, headers, content type) and `attempt_responses` (text
+returned by customer servers). Metadata tables hold no sender-chosen text. Each
+untrusted table is read by exactly one repository module.
+
+**Why.** Makes the isolation rule structural instead of a convention. List
+queries, logs and default MCP output cannot touch untrusted text by accident.
+
+**Reversal cost.** High. It shapes the schema and every read path.
+
+## 2026-12-07: Dedupe key
+
+**Decision.** `dedupe_key` is always a SHA-256 hex digest, computed from the
+provider's event id when one exists, otherwise from the body.
+
+**Why.** The metadata side then never carries a string an attacker chose, and
+the unique constraint works on a fixed-size value.
+
+**Reversal cost.** High. Changing it changes which events count as duplicates.
+
+## 2026-12-07: Secrets at rest
+
+**Decision.** Source and destination signing secrets are stored as `bytea`,
+encrypted with AES-256-GCM (nonce, ciphertext and tag concatenated), using a key
+from an `ENCRYPTION_KEY` environment variable. Implemented in stage 2.
+
+**Why.** A database leak alone should not expose signing secrets.
+
+**Reversal cost.** Medium. Re-encrypting existing rows needs a migration script.
