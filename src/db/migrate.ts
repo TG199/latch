@@ -18,6 +18,9 @@ const listMigrationFiles = async (): Promise<string[]> => {
   const entries = await readdir(MIGRATIONS_DIR);
 
   const files = entries.filter((name) => name.endsWith(".sql")).sort();
+  if (files.length === 0) {
+    throw new Error(`no migration files found in ${MIGRATIONS_DIR}`);
+  }
 
   for (const file of files) {
     if (!FILE_PATTERN.test(file)) {

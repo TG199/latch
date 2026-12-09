@@ -1,4 +1,4 @@
-export const schemaSql = `-- Latch: every webhook lands
+`-- Latch: every webhook lands
 -- Postgres schema, v1 draft (inbound webhooks)
 
 CREATE TYPE provider_kind AS ENUM ('generic', 'paystack', 'flutterwave', 'stripe');
@@ -117,4 +117,4 @@ CREATE TABLE delivery_attempts (
   error             text,
   UNIQUE (delivery_id, attempt_number)
 );
-`;
+`
