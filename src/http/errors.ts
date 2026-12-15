@@ -52,3 +52,10 @@ export const toErrorBody = (err: ApiError): ErrorBody => ({
   message: err.message,
   ...(err.details !== undefined ? { details: err.details } : {}),
 });
+
+export class CryptoError extends Error {
+  constructor() {
+    super("crypto operation failed");
+    this.name = "CrytoError";
+  }
+}
