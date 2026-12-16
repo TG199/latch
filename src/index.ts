@@ -5,11 +5,13 @@ import { config } from "./config/env.js";
 import { checkDatabase } from "./db/health.js";
 import { pool } from "./db/pool.js";
 import { logger } from "./logger.js";
+import { createSecrets } from "./crypto/bootstrap.js";
 
 const SHUTDOWN_TIMEOUT_MS = 10_000;
+const secrets = await createSecrets(config);
 const app = createApp({
-    checks: { database: checkDatabase },
-    trustProxy: config.trustProxy,
+  checks: { database: checkDatabase },
+  trustProxy: config.trustProxy,
 });
 
 const server: Server = app.listen(config.port, (): void => {
