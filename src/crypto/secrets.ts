@@ -5,6 +5,7 @@ const LAYOUT_VERSION = 1;
 const HEADER_LENGTH = 1;
 const NONCE_LENGTH = 12;
 const TAG_LENGTH = 16;
+const KEY_BYTES = 32;
 const MIN_LENGTH = HEADER_LENGTH + NONCE_LENGTH + TAG_LENGTH;
 const decoder = new TextDecoder('utf-8', { fatal: true });
 
@@ -56,6 +57,26 @@ export async function generateKey(): Promise<KeyHandle> {
   const handle = {} as KeyHandle;
   keyRegistry.set(handle, key);
   return handle;
+}
+export async function importKey(raw: Uint8Array): Promise<KeyHandle> {
+    if (!raw instanceof Uint8Array) || raw.length !== KEY_BYTES) {
+        throw new CryptoError();
+    }
+    let key: CryptoKey;
+    try {
+        key = await crypto.subtle.importKey(
+            'raw',
+            raw,
+            { name: 'AES-GCM' },
+            false,
+            ['encrypt', 'decrypt'],
+        );
+    } catch {
+        throw new CryptoError();
+    }
+    const handle = {} as KeyHandle;
+    keyRegistry.set(handle, key);
+    return handle;
 }
 
 function resolveKey(handle: KeyHandle): CryptoKey {
