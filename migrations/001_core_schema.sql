@@ -40,8 +40,9 @@ CREATE TABLE sources (
   ingest_token    text NOT NULL UNIQUE,
   provider        text NOT NULL DEFAULT 'generic'
                   CHECK (provider IN ('generic', 'paystack', 'flutterwave', 'stripe')),
-  -- AES-256-GCM, stored as nonce || ciphertext || tag. Null means the source
-  -- does not verify signatures.
+  -- AES-256-GCM, stored as version || nonce || ciphertext || tag.
+  -- Layout is owned by src/crypto/secrets.ts — do not split this column by hand.
+  -- Null means the source does not verify signatures.
   signing_secret  bytea,
   is_active       boolean NOT NULL DEFAULT true,
   created_at      timestamptz NOT NULL DEFAULT now()
@@ -56,7 +57,8 @@ CREATE TABLE destinations (
   url             text NOT NULL,
   -- Static headers sent with every delivery. Do not put secrets here in v1.
   headers         jsonb NOT NULL DEFAULT '{}'::jsonb,
-  -- Standard Webhooks signing secret, encrypted like sources.signing_secret.
+  -- Standard Webhooks signing secret, encrypted by the secrets module
+  -- (version || nonce || ciphertext || tag)
   signing_secret  bytea NOT NULL,
   timeout_ms      integer NOT NULL DEFAULT 10000
                   CHECK (timeout_ms BETWEEN 1000 AND 30000),
