@@ -4,8 +4,10 @@
   "description": "",
   "main": "index.js",
   "scripts": {
+    "build": "tsc",
+    "premigrate": "npm run build",
     "typecheck": "tsc --noEmit",
-    "dev": "npm run typecheck && nodemon dist/app.js",
+    "dev": "npm run typecheck && nodemon dist/index.js",
     "test": "node --experimental-vm-modules ./node_modules/jest/bin/jest.js",
     "migrate": "node --env-file=.env dist/db/migrate.js",
     "lint": "oxlint",

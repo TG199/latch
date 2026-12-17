@@ -8,16 +8,8 @@ import { logger } from "./logger.js";
 import { createSecrets } from "./crypto/bootstrap.js";
 
 const SHUTDOWN_TIMEOUT_MS = 10_000;
-const secrets = await createSecrets(config);
-const app = createApp({
-  checks: { database: checkDatabase },
-  trustProxy: config.trustProxy,
-});
 
-const server: Server = app.listen(config.port, (): void => {
-  logger.info("server listening", { port: config.port });
-});
-
+let server: Server | undefined;
 let shuttingDown = false;
 
 const shutdown = async (signal: NodeJS.Signals): Promise<void> => {
@@ -36,13 +28,14 @@ const shutdown = async (signal: NodeJS.Signals): Promise<void> => {
   forceExit.unref();
 
   try {
-    await new Promise<void>((resolve) => {
-      server.close(() => resolve());
-      server.closeIdleConnections();
-    });
-
+    if (server) {
+      const srv = server;
+      await new Promise<void>((resolve) => {
+        srv.close(() => resolve());
+        srv.closeIdleConnections();
+      });
+    }
     await pool.end();
-
     logger.info("shutdown complete", { signal });
     process.exit(0);
   } catch (err) {
@@ -53,3 +46,20 @@ const shutdown = async (signal: NodeJS.Signals): Promise<void> => {
 
 process.on("SIGTERM", (): void => void shutdown("SIGTERM"));
 process.on("SIGINT", (): void => void shutdown("SIGINT"));
+
+const secrets = await createSecrets(config).catch((err) => {
+  logger.error("invalid ENCRYPTION_KEY", { err });
+  process.exit(1);
+});
+
+const app = createApp({
+  checks: { database: checkDatabase },
+  trustProxy: config.trustProxy,
+  secrets,
+});
+
+if (!shuttingDown) {
+  server = app.listen(config.port, (): void => {
+    logger.info("server listening", { port: config.port });
+  });
+}

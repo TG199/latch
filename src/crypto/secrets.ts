@@ -1,4 +1,4 @@
-import { CryptoError } from "../src/http/errors.js";
+import { CryptoError } from "../http/errors.js";
 
 const BASE64_CHUNK = 0x8000;
 const LAYOUT_VERSION = 1;
@@ -7,7 +7,7 @@ const NONCE_LENGTH = 12;
 const TAG_LENGTH = 16;
 const KEY_BYTES = 32;
 const MIN_LENGTH = HEADER_LENGTH + NONCE_LENGTH + TAG_LENGTH;
-const decoder = new TextDecoder('utf-8', { fatal: true });
+const decoder = new TextDecoder("utf-8", { fatal: true });
 
 const toBase64 = (bytes: Uint8Array): string => {
   let binary = "";
@@ -17,23 +17,22 @@ const toBase64 = (bytes: Uint8Array): string => {
   return btoa(binary);
 };
 
-const fromBase64 = (base64: string): Uint8Array =>
+const fromBase64 = (base64: string): Uint8Array<ArrayBuffer> =>
   Uint8Array.from(atob(base64), (c) => c.charCodeAt(0));
 
-export function serialize(stored: Uint8Array): string {
-  
-    try {
-        return toBase64(stored);
-    } catch {
-        throw new CryptoError();
-    }
+export function serialize(stored: Uint8Array<ArrayBuffer>): string {
+  try {
+    return toBase64(stored);
+  } catch {
+    throw new CryptoError();
+  }
 }
 
-export function deserialize(serialized: string): Uint8Array {
+export function deserialize(serialized: string): Uint8Array<ArrayBuffer> {
   try {
-      return fromBase64(serialized);
+    return fromBase64(serialized);
   } catch {
-      throw new CryptoError();
+    throw new CryptoError();
   }
 }
 
@@ -58,25 +57,27 @@ export async function generateKey(): Promise<KeyHandle> {
   keyRegistry.set(handle, key);
   return handle;
 }
-export async function importKey(raw: Uint8Array): Promise<KeyHandle> {
-    if (!raw instanceof Uint8Array) || raw.length !== KEY_BYTES) {
-        throw new CryptoError();
-    }
-    let key: CryptoKey;
-    try {
-        key = await crypto.subtle.importKey(
-            'raw',
-            raw,
-            { name: 'AES-GCM' },
-            false,
-            ['encrypt', 'decrypt'],
-        );
-    } catch {
-        throw new CryptoError();
-    }
-    const handle = {} as KeyHandle;
-    keyRegistry.set(handle, key);
-    return handle;
+export async function importKey(
+  raw: Uint8Array<ArrayBuffer>,
+): Promise<KeyHandle> {
+  if (!(raw instanceof Uint8Array) || raw.length !== KEY_BYTES) {
+    throw new CryptoError();
+  }
+  let key: CryptoKey;
+  try {
+    key = await crypto.subtle.importKey(
+      "raw",
+      raw,
+      { name: "AES-GCM" },
+      false,
+      ["encrypt", "decrypt"],
+    );
+  } catch {
+    throw new CryptoError();
+  }
+  const handle = {} as KeyHandle;
+  keyRegistry.set(handle, key);
+  return handle;
 }
 
 function resolveKey(handle: KeyHandle): CryptoKey {
@@ -89,8 +90,8 @@ function resolveKey(handle: KeyHandle): CryptoKey {
 
 export async function encrypt(
   plaintext: string,
-  handle: keyHandle,
-): Promise<Uint8Array> {
+  handle: KeyHandle,
+): Promise<Uint8Array<ArrayBuffer>> {
   const key = resolveKey(handle);
   const nonce = crypto.getRandomValues(new Uint8Array(NONCE_LENGTH));
 
@@ -115,7 +116,7 @@ export async function encrypt(
 }
 
 export async function decrypt(
-  stored: Uint8Array,
+  stored: Uint8Array<ArrayBuffer>,
   handle: KeyHandle,
 ): Promise<string> {
   if (!(stored instanceof Uint8Array) || stored.length < MIN_LENGTH) {
@@ -134,18 +135,18 @@ export async function decrypt(
 
   let decryptedBuffer: ArrayBuffer;
   try {
-      decryptedBuffer = await crypto.subtle.decrypt(
-          { name: "AES-GCM", iv: nonce, tagLength: TAG_LENGTH * 8 },
-          key,
-          sealed,
-      );
+    decryptedBuffer = await crypto.subtle.decrypt(
+      { name: "AES-GCM", iv: nonce, tagLength: TAG_LENGTH * 8 },
+      key,
+      sealed,
+    );
   } catch {
-      throw new CryptoError();
+    throw new CryptoError();
   }
-  
+
   try {
-      return decoder.decode(decryptedBuffer);
+    return decoder.decode(decryptedBuffer);
   } catch {
-      throw new CryptoError();
+    throw new CryptoError();
   }
 }

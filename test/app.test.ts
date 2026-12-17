@@ -1,7 +1,7 @@
 import { describe, expect, it } from "@jest/globals";
 import request from "supertest";
 
-import { createApp } from "./app.js";
+import { createApp } from "../src/app.js";
 
 const appWith = (database: () => Promise<boolean>) =>
   createApp({ checks: { database }, trustProxy: 0 });

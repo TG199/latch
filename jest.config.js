@@ -10,5 +10,5 @@ export default {
     ],
   },
   setupFiles: ["<rootDir>/test/setup-env.js"],
-  testMatch: ["<rootDir>/src/**/*.test.ts"],
+  testMatch: ["<rootDir>/test/**/*.test.ts"],
 };

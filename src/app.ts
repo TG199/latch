@@ -1,5 +1,6 @@
 import express from "express";
 import type { Express, Request, Response, NextFunction } from "express";
+import type { Secrets } from "./crypto/bootstrap.js";
 
 import type { HealthChecks } from "./controllers/health.controllers.js";
 import { errorHandler } from "./http/error-handler.js";
@@ -9,9 +10,14 @@ import { createHealthRouter } from "./routes/health.routes.js";
 export type AppDeps = {
   checks: HealthChecks;
   trustProxy: number;
+  secrets: Secrets;
 };
 
-export const createApp = ({ checks, trustProxy }: AppDeps): Express => {
+export const createApp = ({
+  checks,
+  trustProxy,
+  secrets,
+}: AppDeps): Express => {
   const app: Express = express();
 
   app.disable("x-powered-by");

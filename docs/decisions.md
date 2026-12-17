@@ -93,6 +93,7 @@ Postgres advisory lock so two runners cannot overlap.
 tables.
 
 **Reversal cost.** Low.
+
 ## 2026-12-07: Untrusted-side tables
 
 **Decision.** Anything controlled by an outsider lives in its own table:

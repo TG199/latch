@@ -117,4 +117,4 @@ CREATE TABLE delivery_attempts (
   error             text,
   UNIQUE (delivery_id, attempt_number)
 );
-`
+`;
