@@ -125,3 +125,106 @@ from an `ENCRYPTION_KEY` environment variable. Implemented in stage 2.
 **Why.** A database leak alone should not expose signing secrets.
 
 **Reversal cost.** Medium. Re-encrypting existing rows needs a migration script.
+
+## 2026-12-17: Stored secret layout includes a version byte
+
+**Decision.** Encrypted secrets are stored as
+`version (1) || nonce (12) || ciphertext || tag (16)`. Decrypt reads the
+version byte first and rejects any unknown value before touching GCM. This
+amends the layout recorded under "Secrets at rest" (2026-12-07), which was
+`nonce || ciphertext || tag`.
+
+**Why.** A version byte lets a future layout change be distinguished from
+corruption, and lets the reader refuse unknown versions before decryption.
+One byte per row.
+
+**Reversal cost.** Low while one version exists. Once version 2 exists,
+removing the byte means re-encrypting every row.
+
+## 2026-12-17: Key material never leaves the secrets module
+
+**Decision.** `generateKey` and `importKey` both return an opaque `KeyHandle`.
+The `CryptoKey` lives in a module-private `WeakMap` and is never returned to
+callers. Operations take a handle, not a key. Keys are non-extractable.
+
+**Why.** "Nothing outside touches the primitives" cannot be enforced by
+convention — an API that returns the key invites callers to use it. An opaque
+handle plus `extractable: false` makes the boundary structural.
+
+**Reversal cost.** Medium. Any caller needing a `CryptoKey` for another
+library would require a new API and a new security review.
+
+## 2026-12-17: One error type for crypto failures
+
+**Decision.** Every crypto failure throws `CryptoError` with a constant
+message. `error-handler.ts` falls through it to the generic 500 — no
+special-casing, no distinguishing codes.
+
+**Why.** Distinguishing "tampered", "wrong key", "malformed", and "invalid
+handle" via the thrown error would be an oracle. Indistinguishable failure
+is the point.
+
+**Reversal cost.** Low to reverse; high to have made. If diagnostics are
+needed later, use a dev-only branch, not distinct errors on the wire.
+
+## 2026-12-17: events has no status column
+
+**Decision.** `events` is immutable after insert. Lifecycle lives on
+`deliveries.status` (`pending` / `in_flight` / `delivered` / `dead`); expiry
+is inferred from `events.expires_at`. The spec's `events.status` is
+deliberately omitted.
+
+**Why.** The real lifecycle is per delivery. Duplicating it onto events
+would either drift or require synchronisation, and would break append-only
+semantics.
+
+**Reversal cost.** Low. A column is easy to add; the reason not to is
+staying honest about mutability.
+
+## 2026-12-17: routes has no surrogate id
+
+**Decision.** PK is `(source_id, destination_id)`. No separate `id` column.
+`project_id` is carried for RLS and query convenience.
+
+**Why.** Composite PK prevents duplicate routes at the DB level. The spec
+said "id, source_id, destination_id, enabled"; the id is dropped
+deliberately.
+
+**Reversal cost.** Low. Adding a surrogate id later is mechanical.
+
+## 2026-12-17: events.dedupe_key uniqueness is composite
+
+**Decision.** `UNIQUE (source_id, dedupe_key)`, not `UNIQUE (dedupe_key)`.
+The constraint is named `events_source_id_dedupe_key_key`.
+
+**Why.** The same body from two different sources is not a duplicate.
+Scoping uniqueness to the source is the correct semantics. The spec's
+"unique on events.dedupe_key" is satisfied, just on the composite.
+
+**Reversal cost.** High. Changing the constraint changes which events count
+as duplicates.
+
+## 2026-12-17: events.provider_event_id added
+
+**Decision.** New nullable `text` column for the provider's own event id
+(Stripe `evt_…`, Paystack `id`). Nullable for generic webhooks. Not unique
+because providers retry with the same id. Partial index on
+`(source_id, provider_event_id) WHERE provider_event_id IS NOT NULL`.
+
+**Why.** Provider-side tracing and reconciliation is otherwise a join
+through `event_payloads` (untrusted text) or lossy. Backfilling later
+requires the payloads to still be in retention.
+
+**Reversal cost.** Low. Drop column and index.
+
+## 2026-12-17: generateKey is development only
+
+**Decision.** `generateKey` returns a random non-extractable key that lives
+only in the module's WeakMap — not persisted. Production uses
+`importKey(config.encryption_key)`.
+
+**Why.** Calling `generateKey` in production would encrypt data under a key
+that dies on next boot. The function exists for tests and local development;
+this entry records that so the boundary is not lost.
+
+**Reversal cost.** None — this is a constraint, not a compromise.
