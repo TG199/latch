@@ -1,16 +1,13 @@
 import { pool } from "../../src/db/pool.js";
 
-const EXCLUDED_TABLES = [
-    'schema_migrations',
-];
-
+const EXCLUDED_TABLES = ["schema_migrations"];
 
 async function truncateAllTables(): Promise<void> {
-    const exclusionClause = EXCLUDED_TABLES
-        .map((t) => `'${t.replace(/'/g, "''")}'`)
-        .join(", ");
+  const exclusionClause = EXCLUDED_TABLES.map(
+    (t) => `'${t.replace(/'/g, "''")}'`,
+  ).join(", ");
 
-    const query =`
+  const query = `
     DO  $$
     DECLARE
         stmt text;
@@ -27,10 +24,9 @@ async function truncateAllTables(): Promise<void> {
     END $$;
     `;
 
-    await pool.query(query);
+  await pool.query(query);
 }
 
 export async function resetDatabase() {
-    await truncateAllTables();
+  await truncateAllTables();
 }
-

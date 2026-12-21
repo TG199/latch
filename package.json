@@ -11,8 +11,7 @@
     "test": "node --experimental-vm-modules ./node_modules/jest/bin/jest.js",
     "migrate": "node --env-file=.env dist/db/migrate.js",
     "migrate:test": "node --env-file=.env.test dist/db/migrate.js",
-    "test:int":"npm run migrate:test && node --env-file=.env.test --experimental-vm-modules ./node_modules/jest/bin/jest.js -c jest.int.config.js --runInBand",
-
+    "test:int": "npm run migrate:test && node --env-file=.env.test --experimental-vm-modules ./node_modules/jest/bin/jest.js -c jest.int.config.js --runInBand",
     "lint": "oxlint",
     "format:check": "prettier --check ."
   },
