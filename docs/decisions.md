@@ -228,3 +228,94 @@ that dies on next boot. The function exists for tests and local development;
 this entry records that so the boundary is not lost.
 
 **Reversal cost.** None — this is a constraint, not a compromise.
+
+## 2026-12-21: Integration tests run against a separate `latch_test` database
+
+**Decision.** Integration tests use their own database (`latch_test`), configured
+only through `.env.test`. Both `migrate:test` and the Jest invocation load it
+with `--env-file=.env.test`. `test/int-setup-env.js` runs in `setupFiles` and
+throws if `DATABASE_URL` does not contain `latch_test`, before any module can
+import `pool.ts`. No `DATABASE_URL` is set in the shell or at CI job level —
+process env overrides `--env-file`, so a stray value would silently redirect
+both migrate and tests.
+
+**Why.** Integration tests truncate tables between tests. Without the guard, a
+drifted env would truncate the dev database. One env file plus one guard
+removes the class of accident; a duplicated env in `package.json` or the CI
+job would reintroduce it.
+
+**Reversal cost.** Low. The guard is one check; the env file moves with the
+scheme. What is hard to reverse is having truncated a non-test database, which
+is the point.
+
+## 2026-12-21: Integration tests are serialized and truncate between tests
+
+**Decision.** `test:int` passes `--runInBand` to Jest. `resetDatabase()`
+truncates every table in `public` except `schema_migrations` (`RESTART
+IDENTITY CASCADE`, dynamic SQL over `pg_tables`), called from `beforeEach` in
+each integration test file.
+
+**Why.** One shared Postgres cannot safely run test files in parallel if they
+truncate. The alternatives — per-test transactions that roll back, or
+per-file `beforeAll` with manual cleanup — either complicate every test or
+leave cleanup to discipline. Truncate-per-test is simple and each test starts
+from a known state.
+
+**Reversal cost.** Low. If suites grow, the next move is transaction rollback
+(parallel-safe) or a template database; both are additive.
+
+## 2026-12-21: Integration tests have their own Jest config
+
+**Decision.** `jest.int.config.js` is a second config: `testMatch` is
+`**/*.int.test.ts`, `setupFiles` is `test/int-setup-env.js`. `jest.config.js`
+ignores `*.int.test.ts` via `testPathIgnorePatterns`.
+
+**Why.** Unit tests must run without a database. A single config with
+conditional setup would make `npm test` depend on `DATABASE_URL` being
+unset — a fragile rule. Two files express "two kinds of tests" directly.
+
+**Reversal cost.** Low.
+
+## 2026-12-21: CI runs integration tests in their own job
+
+**Decision.** `.github/workflows/ci.yml` gains an `integration` job beside
+`checks` and `migrations`. Its Postgres service container uses the same
+credentials and database name as `.env.test`, and the job has no job-level
+`env:` block — env comes from `--env-file=.env.test` only.
+
+**Why.** The `migrations` job sets `DATABASE_URL` at job level and points at
+`latch_db` with a different password. Reusing it would require converting its
+steps to `--env-file` and changing its service — three coupled changes where a
+failure could not be attributed to one cause. A separate job costs one more
+VM setup and keeps each job's failure mode self-evident.
+
+**Reversal cost.** Low. Merging jobs later is a YAML edit.
+
+## 2026-12-21: SWC transform options for Jest ESM
+
+**Decision.** Both Jest configs configure `@swc/jest` with
+`jsc.parser.tsx: false` and `module: { type: "es6" }`, in addition to
+`extensionsToTreatAsEsm` and `--experimental-vm-modules`.
+
+**Why.** Under Jest's ESM mode, SWC's default CommonJS output reaches the ESM
+loader with TypeScript generics unstripped — `<R extends ...>` in `pool.ts`
+fails as `SyntaxError: Unexpected token '<'`. The two options force TS-mode
+parsing and ESM output. This is not obvious from any error message; the error
+points at the loader, not the transform.
+
+**Reversal cost.** None — the options are required to run tests at all. If a
+future Jest or SWC release makes them unnecessary, removing them is a
+two-line edit.
+
+## 2026-12-21: Pool teardown per integration test file, for now
+
+**Decision.** `db.int.test.ts` calls `pool.end()` in `afterAll`. The helper
+does not end the pool.
+
+**Why.** Jest exits non-zero if the event loop is held open by a live client;
+`afterAll` is the simplest way to release it with one int test file.
+
+**Reversal cost.** Low but expected. A second int test file will race on the
+shared singleton — the first file's `afterAll` ends the pool, the second
+file's queries fail. At that point move `pool.end` to a `globalTeardown`
+entry in `jest.int.config.js`.
