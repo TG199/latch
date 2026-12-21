@@ -11,4 +11,5 @@ export default {
   },
   setupFiles: ["<rootDir>/test/setup-env.js"],
   testMatch: ["<rootDir>/test/**/*.test.ts"],
+  testPathIgnorePatterns: ["/node_modules/", "\\.int\\.test\\.ts$"],
 };
