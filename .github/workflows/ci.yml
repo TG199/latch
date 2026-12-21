@@ -62,3 +62,30 @@ jobs:
         run: node dist/db/migrate.js
       - name: Apply again to prove they are repeatable
         run: node dist/db/migrate.js
+
+  integration:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_USER: latch
+          POSTGRES_PASSWORD: Omlm9WEGPE0T5fyNCFPlVV98idMYOkrFFWpVPcAuonw=
+          POSTGRES_DB: latch_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U latch -d latch_test"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
+
+      steps:
+        - uses: actions/checkout@v4
+        - uses: actions/setup-node@4
+          with:
+            node-version: 22
+            cache: npm
+        - run: npm ci
+        - run: npm run build
+        - run: npm test:int
