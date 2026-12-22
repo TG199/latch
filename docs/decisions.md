@@ -319,3 +319,30 @@ does not end the pool.
 shared singleton — the first file's `afterAll` ends the pool, the second
 file's queries fail. At that point move `pool.end` to a `globalTeardown`
 entry in `jest.int.config.js`.
+
+## 2026-12-22: Seed script is idempotent via fixed UUIDs
+
+**Decision.** `src/db/seed.ts` hardcodes three UUIDv7s (project, source,
+destination) and uses `ON CONFLICT (id) DO NOTHING` on each insert. After the
+transaction, it reads `ingest_token` back by id rather than using the freshly
+generated token — so re-runs print the same URL and preserve the row from the
+first run.
+
+**Why.** Re-running a seed on a working dev DB is routine (branch switching,
+schema unchanged). Fixed IDs make that a no-op; `ON CONFLICT DO UPDATE`
+would rotate the token every run and orphan any bookmark or curl command.
+
+**Reversal cost.** Low. Changing the seed to "fresh DB only" is one flag; a
+`--rotate-token` mode would be a separate command.
+
+## 2026-12-22: Seed prints the ingest URL via `console.log`, not the logger
+
+**Decision.** The URL goes to stdout as `POST /in/<token>`, one line, no
+JSON wrapper. The logger is not used.
+
+**Why.** `LOG_LEVEL=silent` (which CI and test setups set) would suppress a
+`logger.info` — the one line the script exists to emit. The logger also wraps
+output in JSON, which makes the token harder to copy. `console.log` is
+unconditional stdout and plain text.
+
+**Reversal cost.** None.
