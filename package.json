@@ -13,7 +13,9 @@
     "migrate:test": "node --env-file=.env.test dist/db/migrate.js",
     "test:int": "npm run migrate:test && node --env-file=.env.test --experimental-vm-modules ./node_modules/jest/bin/jest.js -c jest.int.config.js --runInBand",
     "lint": "oxlint",
-    "format:check": "prettier --check ."
+    "format:check": "prettier --check .",
+    "seed": "node --env-file=.env dist/db/seed.js",
+    "seed:test": "node --env-file=.env.test dist/db/seed.js"
   },
   "repository": {
     "type": "git",
