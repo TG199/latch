@@ -346,3 +346,50 @@ output in JSON, which makes the token harder to copy. `console.log` is
 unconditional stdout and plain text.
 
 **Reversal cost.** None.
+
+## 2026-12-24: Raw body parser is route-scoped to /in
+
+**Decision.** `express.raw({ type: () => true, limit: "1mb" })` is mounted
+only on `POST /in/:ingestToken`. No global `express.json()` or
+`express.urlencoded()`. `type: () => true` (not `'*/*'`) so requests with no
+Content-Type header still get parsed.
+
+**Why.** Webhook signatures are computed over the exact wire bytes.
+Parsing JSON (whichever parser comes first) consumes those bytes; re-serializing
+the parsed object produces different bytes (whitespace, key order, escapes)
+and the HMAC would never match. Route-scoping also means future JSON routes
+can mount their own parser without colliding.
+
+**Reversal cost.** Low. Moving a parser mount is one line. What is hard to
+reverse is having let a global parser run before this route — every webhook
+provider's signature verification would break.
+
+## 2026-12-24: Unknown-token and inactive-source both return the same 404
+
+**Decision.** One query (`WHERE ingest_token = $1 AND is_active = true`)
+returns 0 rows for both cases; one `throw new ApiError(404, "NOT_FOUND", "not
+found")` in a single branch. No branch distinguishes them, no message differs,
+no timing differs.
+
+**Why.** Same reasoning as the CryptoError decision — an attacker enumerating
+tokens should not be able to distinguish "exists but disabled" from "doesn't
+exist" from response shape. The integration test compares the two 404s
+byte-for-byte (status, body, content-type, content-length; skipping Date).
+
+**Reversal cost.** Low to reverse; high to have made. Adding a distinct
+message is one line and an oracle.
+
+## 2026-12-24: 413 is normalized through ApiError, not special-cased in error-handler
+
+**Decision.** The `express.raw` middleware is wrapped; a body-parser
+`PayloadTooLargeError` (`type: 'entity.too.large'`) is caught and re-thrown
+as `new ApiError(413, "PAYLOAD_TOO_LARGE", "payload too large")`. The
+existing `error-handler.ts` `err instanceof ApiError` branch serializes it.
+
+**Why.** Keeps the error handler body-parser-unaware. The alternative — a
+branch in `error-handler.ts` matching `err.type === 'entity.too.large'` —
+would couple the error handler to a third-party library's error shape.
+Also, without a 413 path, body-parser's error falls through to the generic
+500 — the "watch out" the spec named.
+
+**Reversal cost.** None.
