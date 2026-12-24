@@ -14,4 +14,5 @@ export default {
   },
   setupFiles: ["<rootDir>/test/int-setup-env.js"],
   testMatch: ["<rootDir>/test/**/*.int.test.ts"],
+  forceExit: true,
 };
