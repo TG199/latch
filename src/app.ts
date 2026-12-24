@@ -6,6 +6,7 @@ import type { HealthChecks } from "./controllers/health.controllers.js";
 import { errorHandler } from "./http/error-handler.js";
 import { notFound } from "./http/errors.js";
 import { createHealthRouter } from "./routes/health.routes.js";
+import { ingestRouter } from "./routes/ingest.routes.js";
 
 export type AppDeps = {
   checks: HealthChecks;
@@ -24,6 +25,7 @@ export const createApp = ({
   app.set("trust proxy", trustProxy);
 
   app.use("/health", createHealthRouter(checks));
+  app.use("/in", ingestRouter);
 
   app.use((_req: Request, _res: Response, next: NextFunction): void => {
     next(notFound("No route found"));
