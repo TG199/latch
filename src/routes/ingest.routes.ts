@@ -2,8 +2,9 @@ import { Router } from "express";
 import express from "express";
 
 import type { NextFunction, Request, Response } from "express";
+import type { Secrets } from "../crypto/bootstrap.js";
+import { createHandleIngest } from "../controllers/ingest.controllers.js";
 
-import { handleIngest } from "../controllers/ingest.controllers.js";
 import { ApiError } from "../http/errors.js";
 
 const rawBody = express.raw({ type: () => true, limit: "1mb" });
@@ -23,5 +24,8 @@ const ingestRaw = (req: Request, res: Response, next: NextFunction): void => {
   });
 };
 
-export const ingestRouter = Router();
-ingestRouter.post("/:ingestToken", ingestRaw, handleIngest);
+export const createIngestRouter = (secrets: Secrets): Router => {
+  const router = Router();
+  router.post("/:ingestToken", ingestRaw, createHandleIngest(secrets));
+  return router;
+};
