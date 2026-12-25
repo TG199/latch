@@ -393,3 +393,104 @@ Also, without a 413 path, body-parser's error falls through to the generic
 500 — the "watch out" the spec named.
 
 **Reversal cost.** None.
+
+## 2026-12-25: Generic HMAC-SHA256 verification
+
+**Decision.** Inbound webhooks on `provider = 'generic'` with a non-null
+`sources.signing_secret` are verified by HMAC-SHA256. The signature is read
+from the `x-webhook-signature` header as a 64-char hex digest of
+HMAC-SHA256(secret, rawBody). The signing secret is decrypted via
+`secrets.decrypt` and used as UTF-8 bytes for the HMAC key. Comparison is
+`crypto.timingSafeEqual` after a buffer-length check. The hash input is the
+raw request body from `express.raw`, never a parsed/re-serialized JSON.
+
+**Why.** Step 8's contract: forged requests are rejected before any write.
+The "hash raw bytes" rule is why Step 7 mounted `express.raw` on this route
+only — JSON parsers reorder and re-whitespace keys, so an HMAC over the
+normalized form would never match what the provider signed.
+
+**Reversal cost.** Medium. The wire format (header name, hex encoding) is
+what provider and Latch agree on; changing it means every source is
+reconfigured.
+
+## 2026-12-25: One 401 for all HMAC failure modes
+
+**Decision.** Missing signature header, wrong-length hex, non-hex value, and
+value mismatch all produce `ApiError(401, "UNAUTHORIZED", "invalid
+signature")` — same status, same body. No branch distinguishes them.
+`timingSafeEqual` is called only after both buffers are confirmed equal in
+length; the length-check's early return is not secret-dependent (32-byte
+SHA-256 is public).
+
+**Why.** Same principle as the 404 oracle (Step 7) and CryptoError (Step 2):
+distinguishing "bad format" from "bad value" from "missing" helps a probing
+attacker. Collapse to one response.
+
+**Reversal cost.** Low. A `cause` field or message detail can be added if
+debugging requires it — but never on the wire.
+
+## 2026-12-25: Null signing_secret skips HMAC; unknown provider fails closed
+
+**Decision.** A source with `signing_secret IS NULL` skips HMAC (per the
+schema comment: "Null means the source does not verify signatures"). A source
+with `provider != 'generic'` and a non-null `signing_secret` returns 401
+(fail-closed) — provider-specific HMAC schemes (Stripe's base64 +
+timestamp, GitHub's `sha256=` prefix, etc.) are not implemented yet; silently
+accepting an unverified webhook is worse than rejecting.
+
+**Why.** Two possible defaults for a source whose verification scheme isn't
+implemented: accept without checking (leaks a vuln if the source is real), or
+reject (breaks the source until the scheme lands). Reject is honest — the
+operator sees 401s and knows the provider isn't supported yet. Add support in
+a later step; the source configuration stays.
+
+**Reversal cost.** Low. The provider→config map will be filled in as each
+provider is implemented; `generic` is the only entry today.
+
+## 2026-12-25: `secrets` threaded through router factory
+
+**Decision.** `handleIngest` became `createHandleIngest(secrets)` and
+`ingestRouter` became `createIngestRouter(secrets)`. The router factory is
+called from `app.ts` with the `secrets` object from `AppDeps`.
+
+**Why.** HMAC verification needs `secrets.decrypt` in the handler; `secrets`
+is already in `AppDeps` (it was passed through in Step 5, unused until now).
+Following the `createHealthRouter(checks)` pattern from `health.routes.ts`
+keeps the wiring consistent — the deps enter at the factory, not at a
+singleton.
+
+**Reversal cost.** Low. Moving to a different deps mechanism (middleware
+attaching to `req`) is a small refactor.
+
+## 2026-12-25: Dedupe key computation with "id:" / "body:" prefixes
+
+**Decision.** `computeDedupeKey({providerEventId, body})` in
+`src/crypto/dedupe.ts`. If `providerEventId` is truthy, the key is
+`SHA-256("id:" + providerEventId)`. Otherwise it is
+`SHA-256("body:" + rawBodyBytes)`. Empty string id is treated as absent
+(falls back to the body prefix). Return value is lowercase 64-char hex,
+matching the schema CHECK `^[0-9a-f]{64}$` on `events.dedupe_key`.
+
+**Why the prefixes.** Domain separation. Without them, a provider's
+`id = "abc"` and a body of `"abc"` would hash to the same value and one
+would be silently deduped as a duplicate of the other. The prefixes are
+load-bearing — a future contributor might be tempted to drop them "because
+it's cleaner," but that reintroduces the collision class. Tests assert the
+two inputs produce different keys.
+
+**Why raw bytes for body.** `createHash().update(buffer)` hashes the actual
+bytes. `body.toString("utf8")` (the tempting alternative) substitutes
+U+FFFD for invalid UTF-8 — two distinct binary bodies collapse to the same
+key. Test asserts two single-byte bodies (0xff vs 0xfe) produce different
+keys; that test only passes if the raw bytes are used.
+
+**Why object arg, not positional.** `providerEventId` is optional/absent;
+`body` is always present. Named fields make the call sites readable and
+allow future fields (e.g. per-provider scheme) without a callsite audit.
+
+**Reversal cost.** High. The dedupe key is the identity of an event — what
+UNIQUE (source_id, dedupe_key) compares against. Changing the prefix or
+encoding changes which events count as duplicates and which existing rows a
+re-delivered webhook matches against. Changing it needs a migration + a
+backfill of existing events, or explicit acknowledgement that existing
+dedupe state is reset (all events after the change get fresh keys).
