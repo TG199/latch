@@ -34,3 +34,13 @@ export function computeDedupeKey(input: {
     .update(input.body)
     .digest("hex");
 }
+
+/**
+ * Raw SHA-256 of the body bytes, lowercase 64-char hex. Distinct from the
+ * body-branch dedupe key (which is SHA-256("body:" + body)): stored in
+ * events.body_sha256 as a standalone hash for verification, while
+ * events.dedupe_key is the identity for the UNIQUE constraint.
+ */
+export const bodySha256 = (body: Buffer): string => {
+  return createHash("sha256").update(body).digest("hex");
+};

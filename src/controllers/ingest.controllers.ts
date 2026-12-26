@@ -1,17 +1,37 @@
 import type { NextFunction, Request, Response } from "express";
 
+import { config } from "../config/env.js";
 import type { Secrets } from "../crypto/bootstrap.js";
+import { bodySha256, computeDedupeKey } from "../crypto/dedupe.js";
 import { verifyHmacSha256Hex } from "../crypto/hmac.js";
-import { query } from "../db/pool.js";
+import { uuidv7 } from "../crypto/uuid.js";
+import { pool, query } from "../db/pool.js";
 import { notFound, unauthorized } from "../http/errors.js";
 
 const GENERIC_SIGNATURE_HEADER = "x-webhook-signature";
+
 interface SourceRow {
   id: string;
   project_id: string;
   provider: string;
   signing_secret: Buffer | null;
 }
+
+interface EventInsertRow {
+  id: string;
+}
+
+interface ExistingEventRow {
+  id: string;
+}
+
+interface DestinationRow {
+  destination_id: string;
+}
+
+type IngestResult =
+  | { status: "created"; eventId: string }
+  | { status: "duplicate"; eventId: string };
 
 export const createHandleIngest =
   (secrets: Secrets) =>
@@ -23,39 +43,134 @@ export const createHandleIngest =
         ? req.body
         : Buffer.alloc(0);
 
-      const result = await query<SourceRow>(
+      const sourceResult = await query<SourceRow>(
         `SELECT id, project_id, provider, signing_secret
-            FROM sources
-            WHERE ingest_token = $1 AND is_active = true`,
+                 FROM sources
+                 WHERE ingest_token = $1 AND is_active = true`,
         [token],
       );
 
-      if (result.rows.length !== 1) {
+      if (sourceResult.rows.length !== 1) {
         throw notFound("not found");
       }
 
-      const source = result.rows[0]!;
+      const source = sourceResult.rows[0]!;
 
       if (source.signing_secret !== null) {
         if (source.provider !== "generic") {
           throw unauthorized("invalid signature");
         }
-
         const signatureHeader = req.get(GENERIC_SIGNATURE_HEADER);
         if (!signatureHeader) {
           throw unauthorized("invalid signature");
         }
-
         const secret = await secrets.decrypt(
           new Uint8Array(source.signing_secret),
         );
-
         if (!verifyHmacSha256Hex(secret, body, signatureHeader)) {
           throw unauthorized("invalid signature");
         }
       }
 
-      res.status(200).json({ received: true, bytes: body.length });
+      const dedupeKey = computeDedupeKey({ providerEventId: null, body });
+      const bodyHash = bodySha256(body);
+      const retentionDays = config.retentionDays;
+      const contentType = req.get("content-type") ?? null;
+
+      const headersJson = req.headers;
+
+      const client = await pool.connect();
+      let ingestResult: IngestResult;
+      try {
+        await client.query("BEGIN");
+
+        const insertedEvent = await client.query<EventInsertRow>(
+          `INSERT INTO events
+                        (id, project_id, source_id, dedupe_key, provider_event_id,
+                         body_size, body_sha256, expires_at)
+                     VALUES ($1, $2, $3, $4, NULL, $5, $6,
+                             NOW() + ($7 * INTERVAL '1 day'))
+                     ON CONFLICT (source_id, dedupe_key) DO NOTHING
+                     RETURNING id`,
+          [
+            uuidv7(),
+            source.project_id,
+            source.id,
+            dedupeKey,
+            body.length,
+            bodyHash,
+            retentionDays,
+          ],
+        );
+
+        if (insertedEvent.rows.length === 0) {
+          const existing = await client.query<ExistingEventRow>(
+            `SELECT id FROM events
+                         WHERE source_id = $1 AND dedupe_key = $2`,
+            [source.id, dedupeKey],
+          );
+          const existingId = existing.rows[0]?.id;
+          if (!existingId) {
+            throw new Error(
+              "dedupe conflict reported but no existing event found",
+            );
+          }
+          await client.query("COMMIT");
+          ingestResult = { status: "duplicate", eventId: existingId };
+        } else {
+          const eventId = insertedEvent.rows[0]!.id;
+
+          await client.query(
+            `INSERT INTO event_payloads
+                            (event_id, project_id, body, headers,
+                             content_type, expires_at)
+                         VALUES ($1, $2, $3, $4, $5,
+                                 NOW() + ($6 * INTERVAL '1 day'))`,
+            [
+              eventId,
+              source.project_id,
+              body,
+              headersJson,
+              contentType,
+              retentionDays,
+            ],
+          );
+
+          const destinations = await client.query<DestinationRow>(
+            `SELECT d.id AS destination_id
+                         FROM routes r
+                         JOIN destinations d ON d.id = r.destination_id
+                         WHERE r.source_id = $1
+                           AND r.is_enabled = true
+                           AND d.is_active = true`,
+            [source.id],
+          );
+
+          for (const dest of destinations.rows) {
+            await client.query(
+              `INSERT INTO deliveries
+                                (id, project_id, event_id, destination_id,
+                                 next_attempt_at)
+                             VALUES ($1, $2, $3, $4, NOW())`,
+              [uuidv7(), source.project_id, eventId, dest.destination_id],
+            );
+          }
+
+          await client.query("COMMIT");
+          ingestResult = { status: "created", eventId };
+        }
+      } catch (err) {
+        try {
+          await client.query("ROLLBACK");
+        } catch {
+          // connection maybe dead
+        }
+        throw err;
+      } finally {
+        client.release();
+      }
+
+      res.status(200).json(ingestResult);
     } catch (err) {
       next(err);
     }
