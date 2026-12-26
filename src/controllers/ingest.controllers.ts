@@ -7,6 +7,7 @@ import { verifyHmacSha256Hex } from "../crypto/hmac.js";
 import { uuidv7 } from "../crypto/uuid.js";
 import { pool, query } from "../db/pool.js";
 import { notFound, unauthorized } from "../http/errors.js";
+import { redactHeaders } from "../http/redact.js";
 
 const GENERIC_SIGNATURE_HEADER = "x-webhook-signature";
 
@@ -77,7 +78,7 @@ export const createHandleIngest =
       const retentionDays = config.retentionDays;
       const contentType = req.get("content-type") ?? null;
 
-      const headersJson = req.headers;
+      const headersJson = redactHeaders(req.headers);
 
       const client = await pool.connect();
       let ingestResult: IngestResult;
