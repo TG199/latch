@@ -319,7 +319,7 @@ describe("POST /in/:ingestToken Hmac verification", () => {
     expect(count.rows[0]?.n).toBe(0);
   });
 });
-describe("POST /in/:ingestToken — step 10 transaction", () => {
+describe("POST /in/:ingestToken — transaction", () => {
   it("signed request with 1 enabled route creates event + payload + 1 delivery", async () => {
     const { projectId, sourceId } = await seedSource(
       VALID_TOKEN,
@@ -609,4 +609,99 @@ describe("POST /in/:ingestToken — step 10 transaction", () => {
     );
     expect(events.rows[0]?.n).toBe(2);
   });
+});
+// Header redaction
+
+describe("POST /in/:ingestToken — header redaction", () => {
+    it("stores [REDACTED] for authorization and the raw value never hits the DB", async () => {
+        await seedSource(VALID_TOKEN, true, SIGNING_SECRET);
+
+        const body = '{"hello":"redacted"}';
+        const sig = sign(SIGNING_SECRET, body);
+        const rawSecret = "Bearer raw-secret-token-xyz";
+
+        const res = await request(app)
+            .post(`/in/${VALID_TOKEN}`)
+            .set("Content-Type", "application/json")
+            .set("Authorization", rawSecret)
+            .set(SIGNATURE_HEADER, sig)
+            .send(body);
+
+        expect(res.status).toBe(200);
+        expect(res.body.status).toBe("created");
+
+        const row = await query<{ headers: Record<string, unknown> }>(
+            "SELECT headers FROM event_payloads WHERE event_id = $1",
+            [res.body.eventId],
+        );
+        expect(row.rows[0]?.headers.authorization).toBe("[REDACTED]");
+
+        const rawCheck = await query<{ n: number }>(
+            `SELECT count(*)::int AS n FROM event_payloads
+             WHERE event_id = $1 AND headers::text LIKE '%raw-secret-token-xyz%'`,
+            [res.body.eventId],
+        );
+        expect(rawCheck.rows[0]?.n).toBe(0);
+    });
+
+    it("Title-Case Authorization is also redacted (case-insensitive)", async () => {
+        await seedSource(VALID_TOKEN, true, SIGNING_SECRET);
+
+        const body = '{"hello":"redacted2"}';
+        const sig = sign(SIGNING_SECRET, body);
+
+        const res = await request(app)
+            .post(`/in/${VALID_TOKEN}`)
+            .set("Content-Type", "application/json")
+            .set("Authorization", "Bearer another-secret-abc")
+            .set(SIGNATURE_HEADER, sig)
+            .send(body);
+
+        expect(res.status).toBe(200);
+
+        const row = await query<{ headers: Record<string, unknown> }>(
+            "SELECT headers FROM event_payloads WHERE event_id = $1",
+            [res.body.eventId],
+        );
+
+        expect(row.rows[0]?.headers.authorization).toBe("[REDACTED]");
+
+        const rawCheck = await query<{ n: number }>(
+            `SELECT count(*)::int AS n FROM event_payloads
+             WHERE event_id = $1 AND headers::text LIKE '%another-secret-abc%'`,
+            [res.body.eventId],
+        );
+        expect(rawCheck.rows[0]?.n).toBe(0);
+    });
+
+    it("cookie is redacted alongside non-sensitive headers preserved", async () => {
+        await seedSource(VALID_TOKEN, true, SIGNING_SECRET);
+
+        const body = '{"hello":"redacted3"}';
+        const sig = sign(SIGNING_SECRET, body);
+
+        const res = await request(app)
+            .post(`/in/${VALID_TOKEN}`)
+            .set("Content-Type", "application/json")
+            .set("Cookie", "session=raw-session-xyz")
+            .set("X-Custom", "visible-value")
+            .set(SIGNATURE_HEADER, sig)
+            .send(body);
+
+        expect(res.status).toBe(200);
+
+        const row = await query<{ headers: Record<string, unknown> }>(
+            "SELECT headers FROM event_payloads WHERE event_id = $1",
+            [res.body.eventId],
+        );
+        expect(row.rows[0]?.headers.cookie).toBe("[REDACTED]");
+        expect(row.rows[0]?.headers["x-custom"]).toBe("visible-value");
+
+        const rawCheck = await query<{ n: number }>(
+            `SELECT count(*)::int AS n FROM event_payloads
+             WHERE event_id = $1 AND headers::text LIKE '%raw-session-xyz%'`,
+            [res.body.eventId],
+        );
+        expect(rawCheck.rows[0]?.n).toBe(0);
+    });
 });
