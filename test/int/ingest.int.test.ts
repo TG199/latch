@@ -1,7 +1,7 @@
 import { describe, it, expect, beforeAll, beforeEach } from "@jest/globals";
 import request from "supertest";
 import type { Express } from "express";
-import { createHmac, randomUUID } from "node:crypto";
+import { createHash, createHmac, randomUUID } from "node:crypto";
 
 import { createApp } from "../../src/app.js";
 import { config } from "../../src/config/env.js";
@@ -29,7 +29,7 @@ async function seedSource(
   isActive: boolean,
   signingSecret: string | null = null,
   provider: string = "generic",
-): Promise<void> {
+): Promise<{ projectId: string; sourceId: string }> {
   const projectId = randomUUID();
   const sourceId = randomUUID();
   await query(`INSERT INTO projects (id, name) VALUES ($1, $2)`, [
@@ -55,6 +55,43 @@ async function seedSource(
       provider,
     ],
   );
+
+  return { projectId, sourceId };
+}
+
+async function seedDestination(
+  projectId: string,
+  isActive: boolean,
+): Promise<string> {
+  const destId = randomUUID();
+  const secret = Buffer.from(await secrets.encrypt("whsec_dest_dummy"));
+  await query(
+    `INSERT INTO destinations
+            (id, project_id, name, url, signing_secret, is_active)
+        VALUES( $1, $2, $3, $4, $5, $6)`,
+    [
+      destId,
+      projectId,
+      "test-dest",
+      "https://example.com/hook",
+      secret,
+      isActive,
+    ],
+  );
+  return destId;
+}
+
+async function seedRoute(
+  projectId: string,
+  sourceId: string,
+  destinationId: string,
+  isEnabled: boolean,
+): Promise<void> {
+  await query(
+    `INSERT INTO routes (project_id, source_id, destination_id, is_enabled)
+        VALUES ($1, $2, $3, $4)`,
+    [projectId, sourceId, destinationId, isEnabled],
+  );
 }
 
 beforeAll(async () => {
@@ -73,7 +110,7 @@ beforeEach(async () => {
 //no signing_secret on the sources (null)
 
 describe("POST /in/:ingestToken", () => {
-  it("valid token, small body → 200 with bytes count", async () => {
+  it("valid token, small body → 200 with created event", async () => {
     await seedSource(VALID_TOKEN, true);
 
     const res = await request(app)
@@ -82,16 +119,23 @@ describe("POST /in/:ingestToken", () => {
       .send('{"a":1}');
 
     expect(res.status).toBe(200);
-    expect(res.body).toEqual({ received: true, bytes: 7 });
+    expect(res.body).toMatchObject({ status: "created" });
+    expect(typeof res.body.eventId).toBe("string");
   });
 
-  it("valid token, no body → 200 with bytes: 0", async () => {
+  it("valid token, no body → 200 with created event and body_size 0", async () => {
     await seedSource(VALID_TOKEN, true);
 
     const res = await request(app).post(`/in/${VALID_TOKEN}`);
 
     expect(res.status).toBe(200);
-    expect(res.body).toEqual({ received: true, bytes: 0 });
+    expect(res.body).toMatchObject({ status: "created" });
+
+    const row = await query<{ body_size: number }>(
+      "SELECT body_size FROM events WHERE id = $1",
+      [res.body.eventId],
+    );
+    expect(row.rows[0]?.body_size).toBe(0);
   });
 
   it("unknown token → 404 application/json", async () => {
@@ -137,20 +181,6 @@ describe("POST /in/:ingestToken", () => {
       code: "PAYLOAD_TOO_LARGE",
     });
   });
-
-  it("valid 200 path does not write to events", async () => {
-    await seedSource(VALID_TOKEN, true);
-
-    await request(app)
-      .post(`/in/${VALID_TOKEN}`)
-      .set("Content-Type", "application/json")
-      .send(Buffer.from('{"a":1}'));
-
-    const count = await query<{ n: number }>(
-      "SELECT count(*)::int AS n FROM events",
-    );
-    expect(count.rows[0]?.n).toBe(0);
-  });
 });
 
 // HMAC verification on sources with a signing_secret
@@ -169,7 +199,8 @@ describe("POST /in/:ingestToken Hmac verification", () => {
       .send(body);
 
     expect(res.status).toBe(200);
-    expect(res.body).toEqual({ received: true, bytes: body.length });
+    expect(res.body).toMatchObject({ status: "created" });
+    expect(typeof res.body.eventId).toBe("string");
   });
 
   it("correctly signed request with empty body → 200", async () => {
@@ -182,7 +213,7 @@ describe("POST /in/:ingestToken Hmac verification", () => {
       .set(SIGNATURE_HEADER, sig);
 
     expect(res.status).toBe(200);
-    expect(res.body).toEqual({ received: true, bytes: 0 });
+    expect(res.body).toMatchObject({ status: "created" });
   });
 
   it("missing signature header → 401", async () => {
@@ -212,7 +243,6 @@ describe("POST /in/:ingestToken Hmac verification", () => {
   it("signature with wrong length → 401 (not 500 from timingSafeEqual)", async () => {
     await seedSource(VALID_TOKEN, true, SIGNING_SECRET);
 
-    // 8 hex chars = 4 bytes — not 64 hex = 32 bytes.
     const res = await request(app)
       .post(`/in/${VALID_TOKEN}`)
       .set("Content-Type", "application/json")
@@ -237,19 +267,14 @@ describe("POST /in/:ingestToken Hmac verification", () => {
   it("HMAC is over raw bytes, not parsed/re-serialized JSON", async () => {
     await seedSource(VALID_TOKEN, true, SIGNING_SECRET);
 
-    // Signature computed over {"a":1} (no space).
     const sigOverCompact = sign(SIGNING_SECRET, Buffer.from('{"a":1}'));
 
-    // Body sent has a space — different raw bytes.
     const res = await request(app)
       .post(`/in/${VALID_TOKEN}`)
       .set("Content-Type", "application/json")
       .set(SIGNATURE_HEADER, sigOverCompact)
       .send(Buffer.from('{"a": 1}'));
 
-    // If the handler hashed JSON.stringify(JSON.parse(body)) instead of
-    // the raw bytes, both forms would normalize to the same string and
-    // the signature would match. Raw bytes → 401.
     expect(res.status).toBe(401);
   });
 
@@ -276,8 +301,6 @@ describe("POST /in/:ingestToken Hmac verification", () => {
       .set(SIGNATURE_HEADER, sig)
       .send(body);
 
-    // Stripe HMAC (base64, timestamped) is not implemented yet. Fail
-    // closed rather than silently accept an unverified request.
     expect(res.status).toBe(401);
   });
 
@@ -294,5 +317,296 @@ describe("POST /in/:ingestToken Hmac verification", () => {
       "SELECT count(*)::int AS n FROM events",
     );
     expect(count.rows[0]?.n).toBe(0);
+  });
+});
+describe("POST /in/:ingestToken — step 10 transaction", () => {
+  it("signed request with 1 enabled route creates event + payload + 1 delivery", async () => {
+    const { projectId, sourceId } = await seedSource(
+      VALID_TOKEN,
+      true,
+      SIGNING_SECRET,
+    );
+    const destId = await seedDestination(projectId, true);
+    await seedRoute(projectId, sourceId, destId, true);
+
+    const body = '{"hello":"world"}';
+    const sig = sign(SIGNING_SECRET, body);
+
+    const res = await request(app)
+      .post(`/in/${VALID_TOKEN}`)
+      .set("Content-Type", "application/json")
+      .set(SIGNATURE_HEADER, sig)
+      .send(body);
+
+    expect(res.status).toBe(200);
+    expect(res.body).toMatchObject({ status: "created" });
+
+    const events = await query<{ n: number }>(
+      "SELECT count(*)::int AS n FROM events",
+    );
+    const payloads = await query<{ n: number }>(
+      "SELECT count(*)::int AS n FROM event_payloads",
+    );
+    const deliveries = await query<{ next_attempt_at: Date | null; n: number }>(
+      `SELECT count(*)::int AS n,
+                    max(next_attempt_at) AS next_attempt_at
+             FROM deliveries`,
+    );
+    expect(events.rows[0]?.n).toBe(1);
+    expect(payloads.rows[0]?.n).toBe(1);
+    expect(deliveries.rows[0]?.n).toBe(1);
+    expect(deliveries.rows[0]?.next_attempt_at).not.toBeNull();
+  });
+
+  it("same request again → duplicate with same eventId, no new rows", async () => {
+    const { projectId, sourceId } = await seedSource(
+      VALID_TOKEN,
+      true,
+      SIGNING_SECRET,
+    );
+    const destId = await seedDestination(projectId, true);
+    await seedRoute(projectId, sourceId, destId, true);
+
+    const body = '{"hello":"world"}';
+    const sig = sign(SIGNING_SECRET, body);
+
+    const first = await request(app)
+      .post(`/in/${VALID_TOKEN}`)
+      .set("Content-Type", "application/json")
+      .set(SIGNATURE_HEADER, sig)
+      .send(body);
+    expect(first.status).toBe(200);
+    expect(first.body.status).toBe("created");
+
+    const second = await request(app)
+      .post(`/in/${VALID_TOKEN}`)
+      .set("Content-Type", "application/json")
+      .set(SIGNATURE_HEADER, sig)
+      .send(body);
+    expect(second.status).toBe(200);
+    expect(second.body).toEqual({
+      status: "duplicate",
+      eventId: first.body.eventId,
+    });
+
+    const events = await query<{ n: number }>(
+      "SELECT count(*)::int AS n FROM events",
+    );
+    const payloads = await query<{ n: number }>(
+      "SELECT count(*)::int AS n FROM event_payloads",
+    );
+    const deliveries = await query<{ n: number }>(
+      "SELECT count(*)::int AS n FROM deliveries",
+    );
+    expect(events.rows[0]?.n).toBe(1);
+    expect(payloads.rows[0]?.n).toBe(1);
+    expect(deliveries.rows[0]?.n).toBe(1);
+  });
+
+  it("multiple enabled routes → multiple deliveries", async () => {
+    const { projectId, sourceId } = await seedSource(
+      VALID_TOKEN,
+      true,
+      SIGNING_SECRET,
+    );
+    for (let i = 0; i < 3; i++) {
+      const destId = await seedDestination(projectId, true);
+      await seedRoute(projectId, sourceId, destId, true);
+    }
+
+    const body = '{"multi":true}';
+    const sig = sign(SIGNING_SECRET, body);
+
+    const res = await request(app)
+      .post(`/in/${VALID_TOKEN}`)
+      .set("Content-Type", "application/json")
+      .set(SIGNATURE_HEADER, sig)
+      .send(body);
+
+    expect(res.status).toBe(200);
+    const deliveries = await query<{ n: number }>(
+      "SELECT count(*)::int AS n FROM deliveries",
+    );
+    expect(deliveries.rows[0]?.n).toBe(3);
+  });
+
+  it("disabled route → no delivery for that route", async () => {
+    const { projectId, sourceId } = await seedSource(
+      VALID_TOKEN,
+      true,
+      SIGNING_SECRET,
+    );
+    const destId = await seedDestination(projectId, true);
+    await seedRoute(projectId, sourceId, destId, false);
+
+    const body = '{"disabled-route":1}';
+    const sig = sign(SIGNING_SECRET, body);
+
+    const res = await request(app)
+      .post(`/in/${VALID_TOKEN}`)
+      .set("Content-Type", "application/json")
+      .set(SIGNATURE_HEADER, sig)
+      .send(body);
+
+    expect(res.status).toBe(200);
+    const deliveries = await query<{ n: number }>(
+      "SELECT count(*)::int AS n FROM deliveries",
+    );
+    expect(deliveries.rows[0]?.n).toBe(0);
+  });
+
+  it("inactive destination → no delivery for that route", async () => {
+    const { projectId, sourceId } = await seedSource(
+      VALID_TOKEN,
+      true,
+      SIGNING_SECRET,
+    );
+    const destId = await seedDestination(projectId, false);
+    await seedRoute(projectId, sourceId, destId, true);
+
+    const body = '{"inactive-dest":1}';
+    const sig = sign(SIGNING_SECRET, body);
+
+    const res = await request(app)
+      .post(`/in/${VALID_TOKEN}`)
+      .set("Content-Type", "application/json")
+      .set(SIGNATURE_HEADER, sig)
+      .send(body);
+
+    expect(res.status).toBe(200);
+    const deliveries = await query<{ n: number }>(
+      "SELECT count(*)::int AS n FROM deliveries",
+    );
+    expect(deliveries.rows[0]?.n).toBe(0);
+  });
+
+  it("no routes → 0 deliveries, created path still succeeds", async () => {
+    await seedSource(VALID_TOKEN, true, SIGNING_SECRET);
+
+    const body = '{"no-routes":1}';
+    const sig = sign(SIGNING_SECRET, body);
+
+    const res = await request(app)
+      .post(`/in/${VALID_TOKEN}`)
+      .set("Content-Type", "application/json")
+      .set(SIGNATURE_HEADER, sig)
+      .send(body);
+
+    expect(res.status).toBe(200);
+    expect(res.body.status).toBe("created");
+    const deliveries = await query<{ n: number }>(
+      "SELECT count(*)::int AS n FROM deliveries",
+    );
+    expect(deliveries.rows[0]?.n).toBe(0);
+  });
+
+  it("expires_at = NOW() + config.retentionDays", async () => {
+    await seedSource(VALID_TOKEN, true, SIGNING_SECRET);
+
+    const body = '{"exp":1}';
+    const sig = sign(SIGNING_SECRET, body);
+
+    const res = await request(app)
+      .post(`/in/${VALID_TOKEN}`)
+      .set("Content-Type", "application/json")
+      .set(SIGNATURE_HEADER, sig)
+      .send(body);
+
+    const row = await query<{ secs: number }>(
+      `SELECT ROUND(EXTRACT(EPOCH FROM (expires_at - received_at)))::int AS secs
+             FROM events WHERE id = $1`,
+      [res.body.eventId],
+    );
+    expect(row.rows[0]?.secs).toBe(config.retentionDays * 86400);
+  });
+
+  it("body_sha256 matches SHA-256 of the request body", async () => {
+    await seedSource(VALID_TOKEN, true, SIGNING_SECRET);
+
+    const body = '{"hash":"check"}';
+    const sig = sign(SIGNING_SECRET, body);
+
+    const res = await request(app)
+      .post(`/in/${VALID_TOKEN}`)
+      .set("Content-Type", "application/json")
+      .set(SIGNATURE_HEADER, sig)
+      .send(body);
+
+    const expected = createHash("sha256").update(body).digest("hex");
+    const row = await query<{ body_sha256: string }>(
+      "SELECT body_sha256 FROM events WHERE id = $1",
+      [res.body.eventId],
+    );
+    expect(row.rows[0]?.body_sha256).toBe(expected);
+  });
+
+  it("event_payloads.body is byte-identical to the request body (binary)", async () => {
+    await seedSource(VALID_TOKEN, true, SIGNING_SECRET);
+
+    const binBody = Buffer.from([0xff, 0xfe, 0x00, 0x01]);
+    const sig = sign(SIGNING_SECRET, binBody);
+
+    const res = await request(app)
+      .post(`/in/${VALID_TOKEN}`)
+      .set("Content-Type", "application/octet-stream")
+      .set(SIGNATURE_HEADER, sig)
+      .send(binBody);
+
+    expect(res.status).toBe(200);
+
+    const row = await query<{ body: Buffer }>(
+      "SELECT body FROM event_payloads WHERE event_id = $1",
+      [res.body.eventId],
+    );
+    expect(row.rows[0]?.body).toBeDefined();
+    expect(Buffer.compare(row.rows[0]!.body, binBody)).toBe(0);
+  });
+
+  it("provider_event_id is NULL for generic provider", async () => {
+    await seedSource(VALID_TOKEN, true, SIGNING_SECRET);
+
+    const body = '{"pid":1}';
+    const sig = sign(SIGNING_SECRET, body);
+
+    const res = await request(app)
+      .post(`/in/${VALID_TOKEN}`)
+      .set("Content-Type", "application/json")
+      .set(SIGNATURE_HEADER, sig)
+      .send(body);
+
+    const row = await query<{ provider_event_id: string | null }>(
+      "SELECT provider_event_id FROM events WHERE id = $1",
+      [res.body.eventId],
+    );
+    expect(row.rows[0]?.provider_event_id).toBeNull();
+  });
+
+  it("two different bodies → 2 events (dedupe blocks identical only)", async () => {
+    await seedSource(VALID_TOKEN, true, SIGNING_SECRET);
+
+    const body1 = '{"v":1}';
+    const sig1 = sign(SIGNING_SECRET, body1);
+    const r1 = await request(app)
+      .post(`/in/${VALID_TOKEN}`)
+      .set("Content-Type", "application/json")
+      .set(SIGNATURE_HEADER, sig1)
+      .send(body1);
+
+    const body2 = '{"v":2}';
+    const sig2 = sign(SIGNING_SECRET, body2);
+    const r2 = await request(app)
+      .post(`/in/${VALID_TOKEN}`)
+      .set("Content-Type", "application/json")
+      .set(SIGNATURE_HEADER, sig2)
+      .send(body2);
+
+    expect(r1.body.status).toBe("created");
+    expect(r2.body.status).toBe("created");
+    expect(r1.body.eventId).not.toBe(r2.body.eventId);
+
+    const events = await query<{ n: number }>(
+      "SELECT count(*)::int AS n FROM events",
+    );
+    expect(events.rows[0]?.n).toBe(2);
   });
 });
