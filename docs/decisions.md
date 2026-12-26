@@ -494,6 +494,7 @@ encoding changes which events count as duplicates and which existing rows a
 re-delivered webhook matches against. Changing it needs a migration + a
 backfill of existing events, or explicit acknowledgement that existing
 dedupe state is reset (all events after the change get fresh keys).
+
 ## 2026-12-26: Retention comes from RETENTION_DAYS, default 30
 
 **Decision.** `config.retentionDays` reads `RETENTION_DAYS` via `asInt`,
@@ -649,3 +650,90 @@ more bug surface for negligible benefit at this scale.
 
 **Reversal cost.** Low. If N grows large, switch to one multi-row INSERT;
 the transaction boundary stays the same.
+
+## 2026-12-26: Header redaction on event_payloads write
+
+**Decision.** `redactHeaders(IncomingHttpHeaders): IncomingHttpHeaders` in
+`src/http/redact.ts`, applied in `handleIngest` at the single write site
+(`const headersJson = redactHeaders(req.headers)`). The sensitive set is
+exactly the three from the spec: `authorization`, `cookie`,
+`proxy-authorization`. Provider signatures (`Stripe-Signature`,
+`X-Hub-Signature-256`, etc.) are **not** redacted — they're HMACs, not
+credentials.
+
+**Why.** Some inbound headers carry credentials. Storing them verbatim in
+`event_payloads.headers` would defeat the untrusted-side isolation guarantee
+(decision D-008) — anyone reading a payload row would see the customer's
+Bearer token. Redaction happens at write, not at read; storing the raw value
+and redacting on read would leave it in the DB.
+
+**Reversal cost.** Adding to the sensitive set changes what future rows
+contain — an additive payload-contract change. Removing a name from the set
+would leak previously-redacted values on future rows (not retroactive).
+
+## 2026-12-26: Redaction is case-insensitive, output preserves key casing
+
+**Decision.** `SENSITIVE_HEADERS` is a lowercase `Set`. The check does
+`key.toLowerCase()` before membership, and writes `out[key] = ...` — so
+`Authorization` (title case) → output key `Authorization` (preserved), value
+`[REDACTED]`.
+
+**Why.** HTTP header names are case-insensitive per RFC 9110; a
+case-sensitive match would let `Authorization` slip through while `authorization`
+is caught. Node's HTTP server lowercases `req.headers` before the handler in
+practice — but the function is exported and could be called with any casing
+(later middleware, tests, non-Node callers). Case-insensitivity in the
+function means it works regardless of caller behavior.
+
+**Preserve key casing in the output** because the stored row should reflect
+what the provider actually sent; lowercasing everything would be an unnecessary
+normalization that hides the wire form.
+
+**Reversal cost.** Low.
+
+## 2026-12-26: Redaction marker is "[REDACTED]"
+
+**Decision.** `REDACTED_MARKER = "[REDACTED]"` — uppercase, bracketed.
+Exported from `src/http/redact.ts` so tests assert against the same value the
+code uses.
+
+**Why.** Matches the spec's "Done when" wording. Uppercase + brackets stand
+out in logs and DB dumps. It's not `""` or `null` — those would be
+indistinguishable from "header not sent" (missing key) or "header explicitly
+empty", and the spec's contract is "the key was sent, we redacted its value".
+
+**Reversal cost.** Low to change going forward. Old rows carry the old
+marker — no retroactive cleanup, same as the sensitive-list addition.
+
+## 2026-12-26: Redaction is non-mutating; array values collapse
+
+**Decision.** `redactHeaders` returns a fresh object; the caller's object is
+untouched. Multi-value sensitive headers (e.g. `cookie: ["a=1", "b=2"]`)
+collapse to a single `string` marker.
+
+**Why non-mutating.** `req.headers` may be read again by later middleware
+(a logging middleware, a debug handler). Mutating it would silently change
+what they see. A pure function is easier to test (`expect(input).toEqual(snapshot)`
+after call).
+
+**Why collapse arrays.** A `string[]` → `["[REDACTED]", "[REDACTED]"]` would
+leak "how many cookie headers the request had" — useless information to
+expose, and it complicates consumers that expect a string value. Collapsing
+gives a uniform `string` output for every sensitive header.
+
+**Reversal cost.** Low.
+
+## 2026-12-26: No retroactive cleanup of pre-Step-11 rows
+
+**Decision.** Existing `event_payloads.headers` rows written before this
+change are not retroactively redacted. No migration, no one-off script.
+
+**Why.** Only dev/test data exists at this point. A retroactive redaction
+would need either a SQL reimplementation of `redactHeaders` (duplication) or
+a Node one-shot script (more surface area than the zero-value change is
+worth). If a truly clean dev state is wanted, `TRUNCATE event_payloads` does
+it in one statement.
+
+**Reversal cost.** None — a future migration that redacts existing rows can
+be added if it ever becomes necessary (e.g. if production somehow shipped
+before this decision).
