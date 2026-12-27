@@ -737,3 +737,70 @@ it in one statement.
 **Reversal cost.** None — a future migration that redacts existing rows can
 be added if it ever becomes necessary (e.g. if production somehow shipped
 before this decision).
+
+## 2026-12-27: DB infrastructure failures return 503, code DATABASE_ERROR
+
+**Decision.** `isDbInfraError(err)` in `src/db/errors.ts` classifies errors
+into "DB unreachable" (503) vs "DB reached and rejected us" (500). The error
+handler gains a branch between the ApiError check and the generic 500 that
+returns `{ status: 503, code: "DATABASE_ERROR", message: "service unavailable" }`
+and logs the full error server-side as `"database unavailable"`.
+
+**Classifier signals.** SQLSTATE class 08 (`08000`, `08003`, `08006`,
+`08001`, `08004`), server state (`57P01`, `57P02`, `57P03`), connection
+exhaustion (`53300`), network codes (`ECONNREFUSED`, `ECONNRESET`,
+`ETIMEDOUT`, `EPIPE`), and pg-pool's connect-timeout message (no code
+attached, message is the only signal).
+
+**Boundary.** Constraint violations (`23xxx`), syntax (`42601`), undefined
+column/table (`42703`, `42P01`), type errors (`22xxx`) stay 500 — those are
+bugs, not outages. The rule is "DB unreachable → 503, DB reached and
+rejected → 500." A future contributor adding a 23xxx to the classifier
+would break the contract.
+
+**Response body is a fixed string.** No `err.message`, no `err.detail`, no
+host/port from the error text. The log line has the real error.
+
+**Reversal cost.** Low. Removing the branch returns to 500-everything.
+
+## 2026-12-27: Classifier lives in src/db/errors.ts, returns boolean
+
+**Decision.** `isDbInfraError` is in `src/db/errors.ts` and returns
+`boolean`, not an `ApiError`. The HTTP layer decides what to do with true.
+
+**Why.** The classifier is about Postgres error vocabulary — it doesn't
+need HTTP context. Future consumers (workers, CLI scripts) can also ask
+"should I retry on this?" without importing the HTTP error types. The
+`ApiError(503, ...)` construction stays in `error-handler.ts` where the
+HTTP response is actually being built.
+
+**Reversal cost.** Low.
+
+## 2026-12-27: No in-app retry on DB failure
+
+**Decision.** On 503, the app does not retry the ingest internally. The
+webhook provider's own retry policy handles it — the provider sees 503,
+backs off, and retries. App-side retry would multiply load against a
+struggling DB.
+
+**Why.** Standard webhook semantic: 5xx means "retry later." The provider
+has a retry loop; duplicating it in the app would mean two retry schedulers
+racing each other. The 503 tells the provider "try again" without the app
+needing to know when.
+
+**Reversal cost.** Low — a job queue with backoff could be added later, but
+that's the worker's domain (Step 13+), not the ingest path.
+
+## 2026-12-27: Rollback guarantee is structural, verified by mutation test
+
+**Decision.** The transaction rollback (Step 10's `BEGIN`/`COMMIT`/`ROLLBACK`
+on a single `pool.connect()` client) is the mechanism that guarantees "no
+partial rows." Step 12 verifies it with a test that injects a failure into
+the `INSERT INTO event_payloads` and asserts `events` count is 0 afterward.
+
+**Why.** Without the test, a refactor that splits the transaction into
+multiple `pool.query()` calls (the trap from Step 6's seed) would silently
+lose the atomicity — every individual statement would still succeed, but a
+mid-tx failure would leave a half-written event. The mutation test
+(remove `ROLLBACK` from `handleIngest` → events row survives → test fails)
+is the "remove the guard and see the test fail" check from Step 3's pattern.
