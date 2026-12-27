@@ -15,7 +15,8 @@
     "lint": "oxlint",
     "format:check": "prettier --check .",
     "seed": "node --env-file=.env dist/db/seed.js",
-    "seed:test": "node --env-file=.env.test dist/db/seed.js"
+    "seed:test": "node --env-file=.env.test dist/db/seed.js",
+    "clean": "npm run format:check -- --write"
   },
   "repository": {
     "type": "git",

@@ -714,107 +714,186 @@ describe("POST /in/:ingestToken — header redaction", () => {
   });
 });
 
-
 // DB infra failures → 503 (not 500)
 
 describe("POST /in/:ingestToken — DB infra → 503", () => {
-    it("DB outage during source lookup → 503, no leak, no partial rows", async () => {
-        await seedSource(VALID_TOKEN, true, SIGNING_SECRET);
+  it("DB outage during source lookup → 503, no leak, no partial rows", async () => {
+    await seedSource(VALID_TOKEN, true, SIGNING_SECRET);
 
-        const body = '{"hello":"outage"}';
-        const sig = sign(SIGNING_SECRET, body);
+    const body = '{"hello":"outage"}';
+    const sig = sign(SIGNING_SECRET, body);
 
-        const querySpy = jest
-            .spyOn(pool, "query")
-            .mockRejectedValueOnce(
-                Object.assign(
-                    new Error("connect ECONNREFUSED 127.0.0.1:5432"),
-                    { code: "ECONNREFUSED" },
-                ),
-            );
-        const logSpy = jest.spyOn(logger, "error");
+    const querySpy = jest.spyOn(pool, "query").mockRejectedValueOnce(
+      Object.assign(new Error("connect ECONNREFUSED 127.0.0.1:5432"), {
+        code: "ECONNREFUSED",
+      }),
+    );
+    const logSpy = jest.spyOn(logger, "error");
 
-        try {
-            const res = await request(app)
-                .post(`/in/${VALID_TOKEN}`)
-                .set("Content-Type", "application/json")
-                .set(SIGNATURE_HEADER, sig)
-                .send(body);
+    try {
+      const res = await request(app)
+        .post(`/in/${VALID_TOKEN}`)
+        .set("Content-Type", "application/json")
+        .set(SIGNATURE_HEADER, sig)
+        .send(body);
 
-            expect(res.status).toBe(503);
-            expect(res.body).toEqual({
-                status: 503,
-                code: "DATABASE_ERROR",
-                message: "service unavailable",
-            });
+      expect(res.status).toBe(503);
+      expect(res.body).toEqual({
+        status: 503,
+        code: "DATABASE_ERROR",
+        message: "service unavailable",
+      });
 
-            // No leak of internal details in the response.
-            const bodyText = JSON.stringify(res.body);
-            expect(bodyText).not.toContain("ECONNREFUSED");
-            expect(bodyText).not.toContain("127.0.0.1");
+      // No leak of internal details in the response.
+      const bodyText = JSON.stringify(res.body);
+      expect(bodyText).not.toContain("ECONNREFUSED");
+      expect(bodyText).not.toContain("127.0.0.1");
 
-            // Real error reaches the logger (server-side).
-            const dbLogCalls = logSpy.mock.calls.filter(
-                (call) => call[0] === "database unavailable",
-            );
-            expect(dbLogCalls.length).toBeGreaterThanOrEqual(1);
-            const ctx = dbLogCalls[0]?.[1] as
-                | { err?: { message?: string } }
-                | undefined;
-            expect(ctx?.err?.message).toContain("ECONNREFUSED");
+      // Real error reaches the logger (server-side).
+      const dbLogCalls = logSpy.mock.calls.filter(
+        (call) => call[0] === "database unavailable",
+      );
+      expect(dbLogCalls.length).toBeGreaterThanOrEqual(1);
+      const ctx = dbLogCalls[0]?.[1] as
+        { err?: { message?: string } } | undefined;
+      expect(ctx?.err?.message).toContain("ECONNREFUSED");
 
-            // No partial rows (source lookup failed before any write).
-            const events = await query<{ n: number }>(
-                "SELECT count(*)::int AS n FROM events",
-            );
-            expect(events.rows[0]?.n).toBe(0);
-        } finally {
-            querySpy.mockRestore();
-            logSpy.mockRestore();
-        }
-    });
+      // No partial rows (source lookup failed before any write).
+      const events = await query<{ n: number }>(
+        "SELECT count(*)::int AS n FROM events",
+      );
+      expect(events.rows[0]?.n).toBe(0);
+    } finally {
+      querySpy.mockRestore();
+      logSpy.mockRestore();
+    }
+  });
 
-    it("mid-transaction failure rolls back — no partial rows survive", async () => {
-        const { projectId, sourceId } = await seedSource(
-            VALID_TOKEN,
-            true,
-            SIGNING_SECRET,
-        );
-        const destId = await seedDestination(projectId, true);
-        await seedRoute(projectId, sourceId, destId, true);
+  it("mid-transaction failure rolls back — no partial rows survive", async () => {
+    const { projectId, sourceId } = await seedSource(
+      VALID_TOKEN,
+      true,
+      SIGNING_SECRET,
+    );
+    const destId = await seedDestination(projectId, true);
+    await seedRoute(projectId, sourceId, destId, true);
 
-        const body = '{"hello":"mid-tx"}';
-        const sig = sign(SIGNING_SECRET, body);
+    const body = '{"hello":"mid-tx"}';
+    const sig = sign(SIGNING_SECRET, body);
 
-        await query(
-            "ALTER TABLE event_payloads ADD CONSTRAINT tmp_test_fail CHECK (false)",
-        );
+    await query(
+      "ALTER TABLE event_payloads ADD CONSTRAINT tmp_test_fail CHECK (false)",
+    );
 
-        try {
-            const res = await request(app)
-                .post(`/in/${VALID_TOKEN}`)
-                .set("Content-Type", "application/json")
-                .set(SIGNATURE_HEADER, sig)
-                .send(body);
+    try {
+      const res = await request(app)
+        .post(`/in/${VALID_TOKEN}`)
+        .set("Content-Type", "application/json")
+        .set(SIGNATURE_HEADER, sig)
+        .send(body);
 
-            expect(res.status).toBe(500);
+      expect(res.status).toBe(500);
 
-            const events = await query<{ n: number }>(
-                "SELECT count(*)::int AS n FROM events",
-            );
-            const payloads = await query<{ n: number }>(
-                "SELECT count(*)::int AS n FROM event_payloads",
-            );
-            const deliveries = await query<{ n: number }>(
-                "SELECT count(*)::int AS n FROM deliveries",
-            );
-            expect(events.rows[0]?.n).toBe(0);
-            expect(payloads.rows[0]?.n).toBe(0);
-            expect(deliveries.rows[0]?.n).toBe(0);
-        } finally {
-            await query(
-                "ALTER TABLE event_payloads DROP CONSTRAINT IF EXISTS tmp_test_fail",
-            );
-        }
-    });
+      const events = await query<{ n: number }>(
+        "SELECT count(*)::int AS n FROM events",
+      );
+      const payloads = await query<{ n: number }>(
+        "SELECT count(*)::int AS n FROM event_payloads",
+      );
+      const deliveries = await query<{ n: number }>(
+        "SELECT count(*)::int AS n FROM deliveries",
+      );
+      expect(events.rows[0]?.n).toBe(0);
+      expect(payloads.rows[0]?.n).toBe(0);
+      expect(deliveries.rows[0]?.n).toBe(0);
+    } finally {
+      await query(
+        "ALTER TABLE event_payloads DROP CONSTRAINT IF EXISTS tmp_test_fail",
+      );
+    }
+  });
+});
+// ---------------------------------------------------------------------------
+// Step 13 — conformance: assertions 3 (whitespace variant) and 4 (parallel)
+// ---------------------------------------------------------------------------
+
+describe("POST /in/:ingestToken — step 13 conformance", () => {
+  it("body with awkward whitespace is stored byte-for-byte", async () => {
+    await seedSource(VALID_TOKEN, true, SIGNING_SECRET);
+
+    // Leading/trailing spaces, CRLF line endings, tab indent, extra
+    // interior spaces, unusual spacing around punctuation. A JSON parser
+    // + re-serializer would collapse all of this — byte-equality catches
+    // that.
+    const body = '  {\r\n\t"a":  1 ,\r\n   "b" :"value"   \r\n  }  ';
+    const sig = sign(SIGNING_SECRET, body);
+
+    const res = await request(app)
+      .post(`/in/${VALID_TOKEN}`)
+      .set("Content-Type", "application/json")
+      .set(SIGNATURE_HEADER, sig)
+      .send(body);
+
+    expect(res.status).toBe(200);
+    expect(res.body).toMatchObject({ status: "created" });
+
+    const row = await query<{ body: Buffer }>(
+      "SELECT body FROM event_payloads WHERE event_id = $1",
+      [res.body.eventId],
+    );
+    expect(Buffer.compare(row.rows[0]!.body, Buffer.from(body, "utf8"))).toBe(
+      0,
+    );
+  });
+
+  it("10 parallel identical requests → exactly 1 event", async () => {
+    await seedSource(VALID_TOKEN, true, SIGNING_SECRET);
+
+    const constraint = await query<{ count: number }>(
+      `SELECT count(*)::int AS count FROM pg_indexes
+             WHERE tablename = 'events'
+               AND indexname = 'events_source_id_dedupe_key_key'`,
+    );
+    expect(constraint.rows[0]?.count).toBe(1);
+
+    const body = '{"parallel":true}';
+    const sig = sign(SIGNING_SECRET, body);
+
+    // 10 concurrent requests — pool.max=10 (from src/db/pool.ts), so all
+    // 10 connect() calls fit simultaneously. One INSERT wins the race,
+    // the other 9 block on the unique constraint, then see the conflict
+    // and return duplicate. No deadlock — ON CONFLICT DO NOTHING
+    // resolves when the winner commits.
+    const responses = await Promise.all(
+      Array.from({ length: 10 }, () =>
+        request(app)
+          .post(`/in/${VALID_TOKEN}`)
+          .set("Content-Type", "application/json")
+          .set(SIGNATURE_HEADER, sig)
+          .send(body),
+      ),
+    );
+
+    // All 200 (both created and duplicate are 200 per Step 10's contract).
+    for (const r of responses) expect(r.status).toBe(200);
+
+    expect(responses.filter((r) => r.body.status === "created")).toHaveLength(
+      1,
+    );
+    expect(responses.filter((r) => r.body.status === "duplicate")).toHaveLength(
+      9,
+    );
+
+    // All reference the same eventId — the winner's.
+    expect(new Set(responses.map((r) => r.body.eventId)).size).toBe(1);
+
+    const events = await query<{ n: number }>(
+      "SELECT count(*)::int AS n FROM events",
+    );
+    const payloads = await query<{ n: number }>(
+      "SELECT count(*)::int AS n FROM event_payloads",
+    );
+    expect(events.rows[0]?.n).toBe(1);
+    expect(payloads.rows[0]?.n).toBe(1);
+  }, 15_000);
 });
