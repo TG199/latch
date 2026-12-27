@@ -22,11 +22,6 @@ export const errorHandler = (
   }
   if (isDbInfraError(err)) {
     logger.error("database unavailable", { err });
-    const body: ErrorBody = {
-      status: 503,
-      code: "DATABASE_ERROR",
-      message: "service unavailable",
-    };
     res.status(503).json({
       status: 503,
       code: "DATABASE_ERROR",

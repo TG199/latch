@@ -804,3 +804,53 @@ lose the atomicity — every individual statement would still succeed, but a
 mid-tx failure would leave a half-written event. The mutation test
 (remove `ROLLBACK` from `handleIngest` → events row survives → test fails)
 is the "remove the guard and see the test fail" check from Step 3's pattern.
+
+## 2026-12-27: events.provider_event_id — correction to the isolation rule
+
+**Decision.** The 2026-12-17 entry that added `events.provider_event_id`
+(by convenience, for tracing) violated the isolation rule from D-008
+("metadata tables hold no sender-chosen text") without acknowledging it.
+This entry records the correction. The column stays; its shape is
+constrained and its output is disciplined.
+
+**Correction.**
+
+- Migration `003_events_provider_event_id_shape.sql` adds CHECK
+  `^[A-Za-z0-9_.:-]{1,128}$` on non-NULL values. NULL passes.
+- `src/db/provider-event-id.ts` exports `sanitizeProviderEventId(sourceId,
+raw)`: returns the value when it matches the shape (or null); returns
+  null and logs a warning when it does not. Ingest never fails over a
+  malformed id — the request succeeds with NULL `provider_event_id`.
+- The offending value is NEVER logged — only `{ sourceId, length }`.
+  Logging the offending text would recreate the log-injection vector the
+  constraint exists to prevent.
+- `provider_event_id` is treated as **untrusted for output**: excluded
+  from default list queries and default MCP output. Display requires an
+  explicit "get event detail" endpoint — same treatment as
+  `event_payloads` text (D-008).
+- `dedupe_key` is unaffected — it is `SHA-256("id:" + raw)`, safe
+  regardless of the raw id's shape. A value that does not fit the regex
+  still produces a valid dedupe key (hashed); only `provider_event_id`
+  becomes NULL.
+
+**Why keep the column at all.** Traceability and provider-side
+reconciliation. Without it, finding a Latch event from a Stripe/Paystack
+event id requires hashing the id yourself and looking up by `dedupe_key` —
+workable, but the raw id is what a human recognizes.
+
+**Options considered and rejected.**
+
+- **Drop the column** — loses direct traceability; correlation becomes
+  hash-and-lookup only.
+- **Move to `event_payloads`** — makes correlation a join to a table that
+  is (deliberately) excluded from list queries; the metadata-side lookup
+  benefit disappears.
+- **Store only a hash** — same as the first option's consequence.
+
+**Reversal cost.** Low. The constraint can be relaxed by a future migration
+if a provider ships ids with unexpected characters. The current regex
+covers Stripe, Paystack, GitHub, Flutterwave.
+
+**Watch-out for future endpoints.** Whoever builds the event list endpoint
+or the MCP tools — `provider_event_id` must not appear in default output.
+Safe text for _storage_ (constraint-enforced), not for _display_.

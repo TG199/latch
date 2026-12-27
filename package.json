@@ -7,7 +7,7 @@
     "build": "tsc",
     "premigrate": "npm run build",
     "typecheck": "tsc --noEmit",
-    "dev": "npm run typecheck && nodemon dist/index.js",
+    "dev": "npm run typecheck && nodemon --env-file=.env --experimental-vm-modules dist/index.js",
     "test": "node --experimental-vm-modules ./node_modules/jest/bin/jest.js",
     "migrate": "node --env-file=.env dist/db/migrate.js",
     "migrate:test": "node --env-file=.env.test dist/db/migrate.js",
@@ -31,29 +31,22 @@
   },
   "homepage": "https://github.com/TG199/latch#readme",
   "dependencies": {
-    "cors": "^2.8.6",
-    "dotenv": "^18.0.10",
     "express": "^5.3.0",
-    "nodemon": "^3.1.14",
-    "pg": "^8.23.1",
-    "pino": "^10.4.0",
-    "prettier": "^3.10.1",
-    "redis": "^6.4.0"
+    "pg": "^8.23.1"
   },
   "devDependencies": {
     "@swc/core": "^1.16.30",
     "@swc/jest": "^0.2.39",
     "@tsconfig/node20": "^20.1.11",
-    "@types/cors": "^2.8.19",
     "@types/express": "^5.0.6",
     "@types/jest": "^30.0.0",
     "@types/node": "^26.6.11",
     "@types/pg": "^8.23.1",
     "@types/supertest": "^7.2.1",
-    "dotenv-cli": "^11.1.0",
     "jest": "^30.5.2",
+    "nodemon": "^3.1.14",
     "oxlint": "^1.96.0",
-    "pino-pretty": "^13.2.0",
+    "prettier": "^3.10.3",
     "supertest": "^7.3.2",
     "typescript": "^7.0.2"
   }
