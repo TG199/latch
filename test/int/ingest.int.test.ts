@@ -1,4 +1,11 @@
-import { describe, it, expect, beforeAll, beforeEach } from "@jest/globals";
+import {
+  describe,
+  it,
+  expect,
+  beforeAll,
+  beforeEach,
+  jest,
+} from "@jest/globals";
 import request from "supertest";
 import type { Express } from "express";
 import { createHash, createHmac, randomUUID } from "node:crypto";
@@ -8,8 +15,9 @@ import { config } from "../../src/config/env.js";
 import { createSecrets } from "../../src/crypto/bootstrap.js";
 import type { Secrets } from "../../src/crypto/bootstrap.js";
 import { checkDatabase } from "../../src/db/health.js";
-import { query } from "../../src/db/pool.js";
+import { query, pool } from "../../src/db/pool.js";
 import { resetDatabase } from "./helper.js";
+import { logger } from "../../src/logger.js";
 
 let app: Express;
 let secrets: Secrets;
@@ -704,4 +712,109 @@ describe("POST /in/:ingestToken — header redaction", () => {
     );
     expect(rawCheck.rows[0]?.n).toBe(0);
   });
+});
+
+
+// DB infra failures → 503 (not 500)
+
+describe("POST /in/:ingestToken — DB infra → 503", () => {
+    it("DB outage during source lookup → 503, no leak, no partial rows", async () => {
+        await seedSource(VALID_TOKEN, true, SIGNING_SECRET);
+
+        const body = '{"hello":"outage"}';
+        const sig = sign(SIGNING_SECRET, body);
+
+        const querySpy = jest
+            .spyOn(pool, "query")
+            .mockRejectedValueOnce(
+                Object.assign(
+                    new Error("connect ECONNREFUSED 127.0.0.1:5432"),
+                    { code: "ECONNREFUSED" },
+                ),
+            );
+        const logSpy = jest.spyOn(logger, "error");
+
+        try {
+            const res = await request(app)
+                .post(`/in/${VALID_TOKEN}`)
+                .set("Content-Type", "application/json")
+                .set(SIGNATURE_HEADER, sig)
+                .send(body);
+
+            expect(res.status).toBe(503);
+            expect(res.body).toEqual({
+                status: 503,
+                code: "DATABASE_ERROR",
+                message: "service unavailable",
+            });
+
+            // No leak of internal details in the response.
+            const bodyText = JSON.stringify(res.body);
+            expect(bodyText).not.toContain("ECONNREFUSED");
+            expect(bodyText).not.toContain("127.0.0.1");
+
+            // Real error reaches the logger (server-side).
+            const dbLogCalls = logSpy.mock.calls.filter(
+                (call) => call[0] === "database unavailable",
+            );
+            expect(dbLogCalls.length).toBeGreaterThanOrEqual(1);
+            const ctx = dbLogCalls[0]?.[1] as
+                | { err?: { message?: string } }
+                | undefined;
+            expect(ctx?.err?.message).toContain("ECONNREFUSED");
+
+            // No partial rows (source lookup failed before any write).
+            const events = await query<{ n: number }>(
+                "SELECT count(*)::int AS n FROM events",
+            );
+            expect(events.rows[0]?.n).toBe(0);
+        } finally {
+            querySpy.mockRestore();
+            logSpy.mockRestore();
+        }
+    });
+
+    it("mid-transaction failure rolls back — no partial rows survive", async () => {
+        const { projectId, sourceId } = await seedSource(
+            VALID_TOKEN,
+            true,
+            SIGNING_SECRET,
+        );
+        const destId = await seedDestination(projectId, true);
+        await seedRoute(projectId, sourceId, destId, true);
+
+        const body = '{"hello":"mid-tx"}';
+        const sig = sign(SIGNING_SECRET, body);
+
+        await query(
+            "ALTER TABLE event_payloads ADD CONSTRAINT tmp_test_fail CHECK (false)",
+        );
+
+        try {
+            const res = await request(app)
+                .post(`/in/${VALID_TOKEN}`)
+                .set("Content-Type", "application/json")
+                .set(SIGNATURE_HEADER, sig)
+                .send(body);
+
+            expect(res.status).toBe(500);
+
+            const events = await query<{ n: number }>(
+                "SELECT count(*)::int AS n FROM events",
+            );
+            const payloads = await query<{ n: number }>(
+                "SELECT count(*)::int AS n FROM event_payloads",
+            );
+            const deliveries = await query<{ n: number }>(
+                "SELECT count(*)::int AS n FROM deliveries",
+            );
+            expect(events.rows[0]?.n).toBe(0);
+            expect(payloads.rows[0]?.n).toBe(0);
+            expect(deliveries.rows[0]?.n).toBe(0);
+        } finally {
+            await query(
+                "ALTER TABLE event_payloads DROP CONSTRAINT IF EXISTS tmp_test_fail",
+            );
+        }
+    });
 });
