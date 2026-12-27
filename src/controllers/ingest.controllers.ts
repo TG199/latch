@@ -6,8 +6,9 @@ import { bodySha256, computeDedupeKey } from "../crypto/dedupe.js";
 import { verifyHmacSha256Hex } from "../crypto/hmac.js";
 import { uuidv7 } from "../crypto/uuid.js";
 import { pool, query } from "../db/pool.js";
-import { notFound, unauthorized } from "../http/errors.js";
+import { ApiError, notFound, unauthorized } from "../http/errors.js";
 import { redactHeaders } from "../http/redact.js";
+import { logger } from "../logger.js";
 
 const GENERIC_SIGNATURE_HEADER = "x-webhook-signature";
 
@@ -37,6 +38,8 @@ type IngestResult =
 export const createHandleIngest =
   (secrets: Secrets) =>
   async (req: Request, res: Response, next: NextFunction): Promise<void> => {
+    let source: SourceRow | undefined;
+
     try {
       const token = String(req.params.ingestToken ?? "");
 
@@ -55,10 +58,11 @@ export const createHandleIngest =
         throw notFound("not found");
       }
 
-      const source = sourceResult.rows[0]!;
+      const foundSource = sourceResult.rows[0]!;
+      source = foundSource;
 
-      if (source.signing_secret !== null) {
-        if (source.provider !== "generic") {
+      if (foundSource.signing_secret !== null) {
+        if (foundSource.provider !== "generic") {
           throw unauthorized("invalid signature");
         }
         const signatureHeader = req.get(GENERIC_SIGNATURE_HEADER);
@@ -66,7 +70,7 @@ export const createHandleIngest =
           throw unauthorized("invalid signature");
         }
         const secret = await secrets.decrypt(
-          new Uint8Array(source.signing_secret),
+          new Uint8Array(foundSource.signing_secret),
         );
         if (!verifyHmacSha256Hex(secret, body, signatureHeader)) {
           throw unauthorized("invalid signature");
@@ -77,11 +81,11 @@ export const createHandleIngest =
       const bodyHash = bodySha256(body);
       const retentionDays = config.retentionDays;
       const contentType = req.get("content-type") ?? null;
-
       const headersJson = redactHeaders(req.headers);
 
       const client = await pool.connect();
       let ingestResult: IngestResult;
+      let deliveriesCount = 0;
       try {
         await client.query("BEGIN");
 
@@ -95,8 +99,8 @@ export const createHandleIngest =
                      RETURNING id`,
           [
             uuidv7(),
-            source.project_id,
-            source.id,
+            foundSource.project_id,
+            foundSource.id,
             dedupeKey,
             body.length,
             bodyHash,
@@ -108,7 +112,7 @@ export const createHandleIngest =
           const existing = await client.query<ExistingEventRow>(
             `SELECT id FROM events
                          WHERE source_id = $1 AND dedupe_key = $2`,
-            [source.id, dedupeKey],
+            [foundSource.id, dedupeKey],
           );
           const existingId = existing.rows[0]?.id;
           if (!existingId) {
@@ -129,7 +133,7 @@ export const createHandleIngest =
                                  NOW() + ($6 * INTERVAL '1 day'))`,
             [
               eventId,
-              source.project_id,
+              foundSource.project_id,
               body,
               headersJson,
               contentType,
@@ -144,8 +148,9 @@ export const createHandleIngest =
                          WHERE r.source_id = $1
                            AND r.is_enabled = true
                            AND d.is_active = true`,
-            [source.id],
+            [foundSource.id],
           );
+          deliveriesCount = destinations.rows.length;
 
           for (const dest of destinations.rows) {
             await client.query(
@@ -153,7 +158,7 @@ export const createHandleIngest =
                                 (id, project_id, event_id, destination_id,
                                  next_attempt_at)
                              VALUES ($1, $2, $3, $4, NOW())`,
-              [uuidv7(), source.project_id, eventId, dest.destination_id],
+              [uuidv7(), foundSource.project_id, eventId, dest.destination_id],
             );
           }
 
@@ -164,7 +169,7 @@ export const createHandleIngest =
         try {
           await client.query("ROLLBACK");
         } catch {
-          // connection maybe dead
+          // Connection may be dead;
         }
         throw err;
       } finally {
@@ -172,7 +177,29 @@ export const createHandleIngest =
       }
 
       res.status(200).json(ingestResult);
+      if (ingestResult.status === "created") {
+        logger.info("ingest accepted", {
+          eventId: ingestResult.eventId,
+          sourceId: foundSource.id,
+          projectId: foundSource.project_id,
+          deliveries: deliveriesCount,
+        });
+      } else {
+        logger.info("ingest duplicate", {
+          eventId: ingestResult.eventId,
+          sourceId: foundSource.id,
+          projectId: foundSource.project_id,
+        });
+      }
     } catch (err) {
+      if (err instanceof ApiError && err.status < 500) {
+        logger.warn("ingest rejected", {
+          reason: err.code.toLowerCase(),
+          ...(source
+            ? { sourceId: source.id, projectId: source.project_id }
+            : {}),
+        });
+      }
       next(err);
     }
   };

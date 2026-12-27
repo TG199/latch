@@ -17,6 +17,11 @@ const SOURCE_SECRET_DUMMY = "whsec_seed_source_dummy";
 const DESTINATION_SECRET_DUMMY = "whsec_seed_destination_dummy";
 
 async function main(): Promise<void> {
+  if (config.isProduction) {
+    console.error("seed: refusing to run with NODE_ENV=production");
+    process.exit(1);
+  }
+
   const secrets = await createSecrets(config);
 
   const encryptedSourceSecret = Buffer.from(
