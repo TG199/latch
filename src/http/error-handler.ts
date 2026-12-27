@@ -3,6 +3,7 @@ import type { NextFunction, Request, Response } from "express";
 import { logger } from "../logger.js";
 import { ApiError, toErrorBody } from "./errors.js";
 import type { ErrorBody } from "./errors.js";
+import { isDbInfraError } from "../db/errors.js";
 
 export const errorHandler = (
   err: unknown,
@@ -17,6 +18,20 @@ export const errorHandler = (
 
   if (err instanceof ApiError) {
     res.status(err.status).json(toErrorBody(err));
+    return;
+  }
+  if (isDbInfraError(err)) {
+    logger.error("database unavailable", { err });
+    const body: ErrorBody = {
+      status: 503,
+      code: "DATABASE_ERROR",
+      message: "service unavailable",
+    };
+    res.status(503).json({
+      status: 503,
+      code: "DATABASE_ERROR",
+      message: "service unavailable",
+    });
     return;
   }
 
