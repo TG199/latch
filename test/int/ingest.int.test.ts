@@ -931,7 +931,8 @@ describe("POST /in/:ingestToken — step 14 Paystack adapter", () => {
     ]);
     expect(row.rows[0]?.provider_event_id).toBe("1234567890");
     const expectedKey = createHash("sha256")
-      .update("id:1234567890")
+      .update("body:")
+      .update(PAYSTACK_BODY, "utf8")
       .digest("hex");
     expect(row.rows[0]?.dedupe_key).toBe(expectedKey);
   });
@@ -1058,38 +1059,6 @@ describe("POST /in/:ingestToken — step 14 Paystack adapter", () => {
     expect(res.status).toBe(401);
   });
 
-  it("same data.id, different bodies → duplicate by id-prefixed dedupe key", async () => {
-    await seedSource(VALID_TOKEN, true, SIGNING_SECRET, "paystack");
-
-    const body1 = '{"event":"charge.success","data":{"id":111,"amount":1}}';
-    const body2 = '{"event":"charge.success","data":{"id":111,"amount":2}}';
-    const t = nowSeconds();
-
-    const r1 = await request(app)
-      .post(`/in/${VALID_TOKEN}`)
-      .set("Content-Type", "application/json")
-      .set("Paystack-Signature", signPaystack(SIGNING_SECRET, body1, t))
-      .send(body1);
-    expect(r1.status).toBe(200);
-    expect(r1.body.status).toBe("created");
-
-    const r2 = await request(app)
-      .post(`/in/${VALID_TOKEN}`)
-      .set("Content-Type", "application/json")
-      .set("Paystack-Signature", signPaystack(SIGNING_SECRET, body2, t))
-      .send(body2);
-    expect(r2.status).toBe(200);
-    expect(r2.body).toEqual({
-      status: "duplicate",
-      eventId: r1.body.eventId,
-    });
-
-    const events = await query<{ n: number }>(
-      "SELECT count(*)::int AS n FROM events",
-    );
-    expect(events.rows[0]?.n).toBe(1);
-  });
-
   it("non-conforming data.id → provider_event_id NULL, ingest still 200", async () => {
     await seedSource(VALID_TOKEN, true, SIGNING_SECRET, "paystack");
 
@@ -1133,4 +1102,104 @@ describe("POST /in/:ingestToken — step 14 Paystack adapter", () => {
     );
     expect(row.rows[0]?.provider_event_id).toBe("ref_only_1");
   });
+});
+it("same data.id, different event names → both created (Paystack id is not an event id)", async () => {
+  await seedSource(VALID_TOKEN, true, SIGNING_SECRET, "paystack");
+
+  const body1 = '{"event":"transfer.success","data":{"id":111,"amount":1}}';
+  const body2 = '{"event":"transfer.reversed","data":{"id":111,"amount":1}}';
+  const t = nowSeconds();
+
+  const r1 = await request(app)
+    .post(`/in/${VALID_TOKEN}`)
+    .set("Content-Type", "application/json")
+    .set("Paystack-Signature", signPaystack(SIGNING_SECRET, body1, t))
+    .send(body1);
+  expect(r1.status).toBe(200);
+  expect(r1.body.status).toBe("created");
+
+  const r2 = await request(app)
+    .post(`/in/${VALID_TOKEN}`)
+    .set("Content-Type", "application/json")
+    .set("Paystack-Signature", signPaystack(SIGNING_SECRET, body2, t))
+    .send(body2);
+  expect(r2.status).toBe(200);
+  expect(r2.body.status).toBe("created"); // ← was "duplicate" before the fix
+  expect(r1.body.eventId).not.toBe(r2.body.eventId);
+
+  const events = await query<{ n: number }>(
+    "SELECT count(*)::int AS n FROM events",
+  );
+  expect(events.rows[0]?.n).toBe(2);
+});
+
+it("same body twice (retry) → duplicate", async () => {
+  await seedSource(VALID_TOKEN, true, SIGNING_SECRET, "paystack");
+
+  const body = '{"event":"transfer.success","data":{"id":111,"amount":1}}';
+  const t = nowSeconds();
+
+  const r1 = await request(app)
+    .post(`/in/${VALID_TOKEN}`)
+    .set("Content-Type", "application/json")
+    .set("Paystack-Signature", signPaystack(SIGNING_SECRET, body, t))
+    .send(body);
+  expect(r1.body.status).toBe("created");
+
+  const r2 = await request(app)
+    .post(`/in/${VALID_TOKEN}`)
+    .set("Content-Type", "application/json")
+    .set("Paystack-Signature", signPaystack(SIGNING_SECRET, body, t))
+    .send(body);
+  expect(r2.body).toEqual({ status: "duplicate", eventId: r1.body.eventId });
+
+  const events = await query<{ n: number }>(
+    "SELECT count(*)::int AS n FROM events",
+  );
+  expect(events.rows[0]?.n).toBe(1);
+});
+
+it("object-valued data.id → provider_event_id NULL, ingest still 200", async () => {
+  await seedSource(VALID_TOKEN, true, SIGNING_SECRET, "paystack");
+
+  const body = '{"event":"transfer.success","data":{"id":{},"amount":1}}';
+  const t = nowSeconds();
+
+  const res = await request(app)
+    .post(`/in/${VALID_TOKEN}`)
+    .set("Content-Type", "application/json")
+    .set("Paystack-Signature", signPaystack(SIGNING_SECRET, body, t))
+    .send(body);
+
+  expect(res.status).toBe(200);
+  expect(res.body).toMatchObject({ status: "created" });
+
+  const row = await query<{ provider_event_id: string | null }>(
+    "SELECT provider_event_id FROM events WHERE id = $1",
+    [res.body.eventId],
+  );
+  expect(row.rows[0]?.provider_event_id).toBeNull();
+});
+
+it("two distinct events with object data.id and different event names → 2 events, no collision", async () => {
+  await seedSource(VALID_TOKEN, true, SIGNING_SECRET, "paystack");
+
+  const body1 = '{"event":"transfer.success","data":{"id":{},"amount":1}}';
+  const body2 = '{"event":"transfer.reversed","data":{"id":{},"amount":1}}';
+  const t = nowSeconds();
+
+  const r1 = await request(app)
+    .post(`/in/${VALID_TOKEN}`)
+    .set("Content-Type", "application/json")
+    .set("Paystack-Signature", signPaystack(SIGNING_SECRET, body1, t))
+    .send(body1);
+  const r2 = await request(app)
+    .post(`/in/${VALID_TOKEN}`)
+    .set("Content-Type", "application/json")
+    .set("Paystack-Signature", signPaystack(SIGNING_SECRET, body2, t))
+    .send(body2);
+
+  expect(r1.body.status).toBe("created");
+  expect(r2.body.status).toBe("created");
+  expect(r1.body.eventId).not.toBe(r2.body.eventId);
 });

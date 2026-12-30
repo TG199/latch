@@ -227,6 +227,28 @@ describe("extractPaystackEventId", () => {
     );
     expect(extractPaystackEventId(b)).toBe("1234567890");
   });
+  it("reads null for an object data.id (no [object Object])", () => {
+    expect(
+      extractPaystackEventId(Buffer.from('{"data":{"id":{}}}')),
+    ).toBeNull();
+  });
+  it("falls back to data.reference when data.id is an object", () => {
+    expect(
+      extractPaystackEventId(
+        Buffer.from('{"data":{"id":{},"reference":"ref_1"}}'),
+      ),
+    ).toBe("ref_1");
+  });
+  it("returns null for an array data.id", () => {
+    expect(
+      extractPaystackEventId(Buffer.from('{"data":{"id":[1,2]}}')),
+    ).toBeNull();
+  });
+  it("returns null for a boolean data.id", () => {
+    expect(
+      extractPaystackEventId(Buffer.from('{"data":{"id":true}}')),
+    ).toBeNull();
+  });
 
   it("reads data.id (string)", () => {
     const b = Buffer.from('{"data":{"id":"evt_abc"}}');
