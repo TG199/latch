@@ -3,14 +3,13 @@ import type { NextFunction, Request, Response } from "express";
 import { config } from "../config/env.js";
 import type { Secrets } from "../crypto/bootstrap.js";
 import { bodySha256, computeDedupeKey } from "../crypto/dedupe.js";
-import { verifyHmacSha256Hex } from "../crypto/hmac.js";
+import { PROVIDERS, type ProviderVerifier } from "../crypto/providers.js";
 import { uuidv7 } from "../crypto/uuid.js";
+import { sanitizeProviderEventId } from "../db/provider-event-id.js";
 import { pool, query } from "../db/pool.js";
 import { ApiError, notFound, unauthorized } from "../http/errors.js";
 import { redactHeaders } from "../http/redact.js";
 import { logger } from "../logger.js";
-
-const GENERIC_SIGNATURE_HEADER = "x-webhook-signature";
 
 interface SourceRow {
   id: string;
@@ -61,23 +60,37 @@ export const createHandleIngest =
       const foundSource = sourceResult.rows[0]!;
       source = foundSource;
 
+      const providerEntry: ProviderVerifier | undefined =
+        PROVIDERS[foundSource.provider];
+
       if (foundSource.signing_secret !== null) {
-        if (foundSource.provider !== "generic") {
-          throw unauthorized("invalid signature");
-        }
-        const signatureHeader = req.get(GENERIC_SIGNATURE_HEADER);
-        if (!signatureHeader) {
+        if (providerEntry === undefined) {
           throw unauthorized("invalid signature");
         }
         const secret = await secrets.decrypt(
           new Uint8Array(foundSource.signing_secret),
         );
-        if (!verifyHmacSha256Hex(secret, body, signatureHeader)) {
+        const verified = providerEntry.verify({
+          secret,
+          body,
+          getHeader: (name) => req.get(name),
+        });
+        if (!verified) {
           throw unauthorized("invalid signature");
         }
       }
 
-      const dedupeKey = computeDedupeKey({ providerEventId: null, body });
+      const extractedProviderEventId =
+        providerEntry?.extractProviderEventId(body) ?? null;
+      const safeProviderEventId = sanitizeProviderEventId(
+        foundSource.id,
+        extractedProviderEventId,
+      );
+
+      const dedupeKey = computeDedupeKey({
+        providerEventId: extractedProviderEventId,
+        body,
+      });
       const bodyHash = bodySha256(body);
       const retentionDays = config.retentionDays;
       const contentType = req.get("content-type") ?? null;
@@ -93,8 +106,8 @@ export const createHandleIngest =
           `INSERT INTO events
                         (id, project_id, source_id, dedupe_key, provider_event_id,
                          body_size, body_sha256, expires_at)
-                     VALUES ($1, $2, $3, $4, NULL, $5, $6,
-                             NOW() + ($7 * INTERVAL '1 day'))
+                     VALUES ($1, $2, $3, $4, $5, $6, $7,
+                             NOW() + ($8 * INTERVAL '1 day'))
                      ON CONFLICT (source_id, dedupe_key) DO NOTHING
                      RETURNING id`,
           [
@@ -102,6 +115,7 @@ export const createHandleIngest =
             foundSource.project_id,
             foundSource.id,
             dedupeKey,
+            safeProviderEventId,
             body.length,
             bodyHash,
             retentionDays,
@@ -169,7 +183,7 @@ export const createHandleIngest =
         try {
           await client.query("ROLLBACK");
         } catch {
-          // Connection may be dead;
+          // Connection may be dead
         }
         throw err;
       } finally {
@@ -177,6 +191,7 @@ export const createHandleIngest =
       }
 
       res.status(200).json(ingestResult);
+
       if (ingestResult.status === "created") {
         logger.info("ingest accepted", {
           eventId: ingestResult.eventId,

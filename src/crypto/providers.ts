@@ -21,7 +21,6 @@ export const PROVIDERS: Record<string, ProviderVerifier> = {
       const sig = getHeader(GENERIC_SIGNATURE_HEADER);
       return sig !== undefined && verifyHmacSha256Hex(secret, body, sig);
     },
-
     extractProviderEventId: () => null,
   },
   paystack: {
