@@ -854,3 +854,61 @@ covers Stripe, Paystack, GitHub, Flutterwave.
 **Watch-out for future endpoints.** Whoever builds the event list endpoint
 or the MCP tools — `provider_event_id` must not appear in default output.
 Safe text for _storage_ (constraint-enforced), not for _display_.
+
+## 2026-12-28: Per-provider verification table replaces the hardcoded generic branch
+
+**Decision.** `src/crypto/providers.ts` exports `PROVIDERS: Record<string,
+ProviderVerifier>`. Each entry owns `verify({ secret, body, getHeader, now })`
+and `extractProviderEventId(body)`. `handleIngest` looks up
+`PROVIDERS[source.provider]` and delegates. A provider not in the table with
+a non-null `signing_secret` → 401 (fail closed, unchanged from Step 8). The
+`generic` entry is behaviour-identical to the old inline branch
+(`x-webhook-signature`, HMAC-SHA256 hex over raw body).
+
+**Why.** Adding a provider had been `if (provider !== "generic") throw` —
+growing into a chain per provider. The table makes each provider a
+self-contained entry; "unknown provider → fail closed" is the same rule.
+
+**Reversal cost.** Low.
+
+## 2026-12-28: Paystack verification — current header primary, legacy presence-gated fallback
+
+**Decision.** The `paystack` entry verifies, in order:
+
+1. `Paystack-Signature` if present — `t=<ts>,v1=<kid>:<hex>` (multiple v1
+   entries checked, unknown fields ignored); HMAC-SHA512 hex (128 chars)
+   over `${t}.` + raw body; reject when |now − t| > 300s; the secret
+   includes any `whsec_` prefix (no stripping).
+2. `X-Paystack-Signature` only when the current header is ABSENT —
+   HMAC-SHA512 hex over the raw body, no timestamp.
+
+**Docs facts (checked 2026-12-27, not memory).** Hex encoding (128 chars),
+HMAC-SHA512, signed content is the timestamped variant `t.` + raw body,
+±300s window, multiple v1 for secret rotation.
+
+**Fallback is presence-gated, not check-gated.** A present-but-invalid
+`Paystack-Signature` does not fall through to the legacy header — an
+attacker able to forge the weaker legacy signature must not win when the
+stronger header is present.
+
+**Reversal cost.** Medium — the wire format is the contract with Paystack.
+
+## 2026-12-28: provider_event_id extracted per provider; dedupe key uses the id prefix
+
+**Decision.** `extractProviderEventId` runs for every request whose
+provider is in the table: generic → null (body-based dedupe, unchanged);
+paystack → `data.id ?? data.reference` as a string (null on absent or
+unparseable body). The raw extracted id is what `computeDedupeKey` hashes —
+`SHA-256("id:" + raw)` — implementing the Step 9 "id:" branch that generic
+never exercised. The stored column value is
+`sanitizeProviderEventId(sourceId, raw)` — NULL when the id does not match
+`^[A-Za-z0-9_.:-]{1,128}$` (per the 2026-12-27 exception entry), with the
+warn log `{ sourceId, length }`.
+
+**Consequence.** A Paystack redelivery with the same `data.id` but different
+body bytes dedupes by id — correct, because the provider retries the same
+event with the same id. A malformed id still yields a valid dedupe_key
+(hashed) but NULL provider_event_id — traceability degrades, availability
+does not.
+
+**Reversal cost.** High for the dedupe identity (changing the key format
