@@ -912,3 +912,39 @@ event with the same id. A malformed id still yields a valid dedupe_key
 does not.
 
 **Reversal cost.** High for the dedupe identity (changing the key format
+
+## 2026-12-30: Paystack dedupe identity is body-based, not data.id-based
+
+**Correction to 2026-12-28.** That entry said the raw extracted id from
+`extractProviderEventId` feeds `computeDedupeKey`. That was wrong for
+Paystack: `data.id` identifies the transaction/transfer, not the event.
+`transfer.success` and `transfer.reversed` for the same transfer share
+`data.id`, so an id-prefixed dedupe key collided them — the second event
+was returned as `duplicate` and dropped. Also: an object-valued `data.id`
+stringified to `"[object Object]"`, colliding every such event.
+
+**Fix.**
+
+- `ProviderVerifier` has two now-distinct methods:
+  - `extractProviderEventId(body): string | null` — **tracing only**, stored
+    in `events.provider_event_id` after `sanitizeProviderEventId`.
+  - `dedupeIdentity(body): string | null` — feeds `computeDedupeKey`.
+    Null → body hash (`"body:" + rawBody`).
+- Paystack's `dedupeIdentity` returns `null` → body-based dedupe.
+  Paystack retries resend the same body, so retries still dedupe; distinct
+  events (different event name, different amount, different timestamp)
+  have different bodies and always create distinct rows.
+- Generic's `dedupeIdentity` returns `null` (unchanged).
+- `extractPaystackEventId` accepts only strings and numbers — an object /
+  array / boolean `data.id` is now rejected (`asExtractableString`), with
+  `data.reference` as the fallback. Empty string and non-finite numbers
+  return null.
+
+**Generalisation.** `"id:" + providerEventId` as a dedupe key is only
+correct when the provider's id is a _true event id_ — Stripe `evt_*`,
+GitHub delivery id. For providers whose "id" identifies a resource
+(Paystack's `data.id`), the dedupe identity is `null` and the body hash
+wins. The `"id:"` prefix branch of `computeDedupeKey` stays — for Stripe.
+
+**Reversal cost.** High for the dedupe format (what counts as duplicate
+changes); low for the tracing side.
