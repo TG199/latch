@@ -1,4 +1,5 @@
 import { CryptoError } from "../http/errors.js";
+import { webcrypto } from "node:crypto";
 
 const BASE64_CHUNK = 0x8000;
 const LAYOUT_VERSION = 1;
@@ -39,10 +40,10 @@ export function deserialize(serialized: string): Uint8Array<ArrayBuffer> {
 declare const KeyHandleBrand: unique symbol;
 export type KeyHandle = { readonly [KeyHandleBrand]: never };
 
-const keyRegistry = new WeakMap<KeyHandle, CryptoKey>();
+const keyRegistry = new WeakMap<KeyHandle, webcrypto.CryptoKey>();
 
 export async function generateKey(): Promise<KeyHandle> {
-  let key: CryptoKey;
+  let key: webcrypto.CryptoKey;
   try {
     key = await crypto.subtle.generateKey(
       { name: "AES-GCM", length: 256 },
@@ -63,7 +64,7 @@ export async function importKey(
   if (!(raw instanceof Uint8Array) || raw.length !== KEY_BYTES) {
     throw new CryptoError();
   }
-  let key: CryptoKey;
+  let key: webcrypto.CryptoKey;
   try {
     key = await crypto.subtle.importKey(
       "raw",
@@ -80,7 +81,7 @@ export async function importKey(
   return handle;
 }
 
-function resolveKey(handle: KeyHandle): CryptoKey {
+function resolveKey(handle: KeyHandle): webcrypto.CryptoKey {
   const key = keyRegistry.get(handle);
   if (!key) {
     throw new CryptoError();
