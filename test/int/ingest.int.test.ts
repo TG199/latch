@@ -813,9 +813,7 @@ describe("POST /in/:ingestToken — DB infra → 503", () => {
     }
   });
 });
-// ---------------------------------------------------------------------------
-// Step 13 — conformance: assertions 3 (whitespace variant) and 4 (parallel)
-// ---------------------------------------------------------------------------
+// Conformance
 
 describe("POST /in/:ingestToken — step 13 conformance", () => {
   it("body with awkward whitespace is stored byte-for-byte", async () => {
@@ -874,7 +872,7 @@ describe("POST /in/:ingestToken — step 13 conformance", () => {
       ),
     );
 
-    // All 200 (both created and duplicate are 200 per Step 10's contract).
+    // All 200
     for (const r of responses) expect(r.status).toBe(200);
 
     expect(responses.filter((r) => r.body.status === "created")).toHaveLength(
@@ -883,8 +881,6 @@ describe("POST /in/:ingestToken — step 13 conformance", () => {
     expect(responses.filter((r) => r.body.status === "duplicate")).toHaveLength(
       9,
     );
-
-    // All reference the same eventId — the winner's.
     expect(new Set(responses.map((r) => r.body.eventId)).size).toBe(1);
 
     const events = await query<{ n: number }>(
@@ -896,4 +892,245 @@ describe("POST /in/:ingestToken — step 13 conformance", () => {
     expect(events.rows[0]?.n).toBe(1);
     expect(payloads.rows[0]?.n).toBe(1);
   }, 15_000);
+});
+//Paystack adapter
+
+function signPaystack(secret: string, body: string, t: number): string {
+  const sig = createHmac("sha512", secret).update(`${t}.${body}`).digest("hex");
+  return `t=${t},v1=whk_test:${sig}`;
+}
+
+function nowSeconds(): number {
+  return Math.floor(Date.now() / 1000);
+}
+
+describe("POST /in/:ingestToken — step 14 Paystack adapter", () => {
+  const PAYSTACK_BODY = JSON.stringify({
+    event: "charge.success",
+    data: { id: 1234567890, reference: "ref_abc123" },
+  });
+
+  it("valid Paystack-Signature → 200; provider_event_id stored; dedupe key uses the id prefix", async () => {
+    await seedSource(VALID_TOKEN, true, SIGNING_SECRET, "paystack");
+
+    const t = nowSeconds();
+    const res = await request(app)
+      .post(`/in/${VALID_TOKEN}`)
+      .set("Content-Type", "application/json")
+      .set("Paystack-Signature", signPaystack(SIGNING_SECRET, PAYSTACK_BODY, t))
+      .send(PAYSTACK_BODY);
+
+    expect(res.status).toBe(200);
+    expect(res.body).toMatchObject({ status: "created" });
+
+    const row = await query<{
+      provider_event_id: string | null;
+      dedupe_key: string;
+    }>("SELECT provider_event_id, dedupe_key FROM events WHERE id = $1", [
+      res.body.eventId,
+    ]);
+    expect(row.rows[0]?.provider_event_id).toBe("1234567890");
+    const expectedKey = createHash("sha256")
+      .update("id:1234567890")
+      .digest("hex");
+    expect(row.rows[0]?.dedupe_key).toBe(expectedKey);
+  });
+
+  it("forged Paystack-Signature → 401 and zero rows", async () => {
+    await seedSource(VALID_TOKEN, true, SIGNING_SECRET, "paystack");
+
+    const t = nowSeconds();
+    const forged = `t=${t},v1=whk_test:${"0".repeat(128)}`;
+    const res = await request(app)
+      .post(`/in/${VALID_TOKEN}`)
+      .set("Content-Type", "application/json")
+      .set("Paystack-Signature", forged)
+      .send(PAYSTACK_BODY);
+
+    expect(res.status).toBe(401);
+    const count = await query<{ n: number }>(
+      "SELECT count(*)::int AS n FROM events",
+    );
+    expect(count.rows[0]?.n).toBe(0);
+  });
+
+  it("missing signature headers → 401", async () => {
+    await seedSource(VALID_TOKEN, true, SIGNING_SECRET, "paystack");
+
+    const res = await request(app)
+      .post(`/in/${VALID_TOKEN}`)
+      .set("Content-Type", "application/json")
+      .send(PAYSTACK_BODY);
+
+    expect(res.status).toBe(401);
+  });
+
+  it("stale timestamp (now − 600) with otherwise valid signature → 401", async () => {
+    await seedSource(VALID_TOKEN, true, SIGNING_SECRET, "paystack");
+
+    const t = nowSeconds() - 600;
+    const res = await request(app)
+      .post(`/in/${VALID_TOKEN}`)
+      .set("Content-Type", "application/json")
+      .set("Paystack-Signature", signPaystack(SIGNING_SECRET, PAYSTACK_BODY, t))
+      .send(PAYSTACK_BODY);
+
+    expect(res.status).toBe(401);
+  });
+
+  it("future timestamp (now + 600) → 401", async () => {
+    await seedSource(VALID_TOKEN, true, SIGNING_SECRET, "paystack");
+
+    const t = nowSeconds() + 600;
+    const res = await request(app)
+      .post(`/in/${VALID_TOKEN}`)
+      .set("Content-Type", "application/json")
+      .set("Paystack-Signature", signPaystack(SIGNING_SECRET, PAYSTACK_BODY, t))
+      .send(PAYSTACK_BODY);
+
+    expect(res.status).toBe(401);
+  });
+
+  it("two v1 entries, second matches (rotation) → 200", async () => {
+    await seedSource(VALID_TOKEN, true, SIGNING_SECRET, "paystack");
+
+    const t = nowSeconds();
+    const good = createHmac("sha512", SIGNING_SECRET)
+      .update(`${t}.${PAYSTACK_BODY}`)
+      .digest("hex");
+    const header = `t=${t},v1=whk_old:${"0".repeat(128)},v1=whk_new:${good}`;
+
+    const res = await request(app)
+      .post(`/in/${VALID_TOKEN}`)
+      .set("Content-Type", "application/json")
+      .set("Paystack-Signature", header)
+      .send(PAYSTACK_BODY);
+
+    expect(res.status).toBe(200);
+    expect(res.body).toMatchObject({ status: "created" });
+  });
+
+  it("legacy X-Paystack-Signature (new header absent) → 200", async () => {
+    await seedSource(VALID_TOKEN, true, SIGNING_SECRET, "paystack");
+
+    const legacySig = createHmac("sha512", SIGNING_SECRET)
+      .update(PAYSTACK_BODY)
+      .digest("hex");
+
+    const res = await request(app)
+      .post(`/in/${VALID_TOKEN}`)
+      .set("Content-Type", "application/json")
+      .set("x-paystack-signature", legacySig)
+      .send(PAYSTACK_BODY);
+
+    expect(res.status).toBe(200);
+    expect(res.body).toMatchObject({ status: "created" });
+  });
+
+  it("legacy X-Paystack-Signature invalid → 401", async () => {
+    await seedSource(VALID_TOKEN, true, SIGNING_SECRET, "paystack");
+
+    const res = await request(app)
+      .post(`/in/${VALID_TOKEN}`)
+      .set("Content-Type", "application/json")
+      .set("x-paystack-signature", "0".repeat(128))
+      .send(PAYSTACK_BODY);
+
+    expect(res.status).toBe(401);
+  });
+
+  it("invalid current header + valid legacy header → 401 (no downgrade)", async () => {
+    await seedSource(VALID_TOKEN, true, SIGNING_SECRET, "paystack");
+
+    const t = nowSeconds();
+    const legacySig = createHmac("sha512", SIGNING_SECRET)
+      .update(PAYSTACK_BODY)
+      .digest("hex");
+
+    const res = await request(app)
+      .post(`/in/${VALID_TOKEN}`)
+      .set("Content-Type", "application/json")
+      .set("Paystack-Signature", `t=${t},v1=whk_test:${"0".repeat(128)}`)
+      .set("x-paystack-signature", legacySig)
+      .send(PAYSTACK_BODY);
+
+    // Current header present but invalid → must NOT fall back to legacy.
+    expect(res.status).toBe(401);
+  });
+
+  it("same data.id, different bodies → duplicate by id-prefixed dedupe key", async () => {
+    await seedSource(VALID_TOKEN, true, SIGNING_SECRET, "paystack");
+
+    const body1 = '{"event":"charge.success","data":{"id":111,"amount":1}}';
+    const body2 = '{"event":"charge.success","data":{"id":111,"amount":2}}';
+    const t = nowSeconds();
+
+    const r1 = await request(app)
+      .post(`/in/${VALID_TOKEN}`)
+      .set("Content-Type", "application/json")
+      .set("Paystack-Signature", signPaystack(SIGNING_SECRET, body1, t))
+      .send(body1);
+    expect(r1.status).toBe(200);
+    expect(r1.body.status).toBe("created");
+
+    const r2 = await request(app)
+      .post(`/in/${VALID_TOKEN}`)
+      .set("Content-Type", "application/json")
+      .set("Paystack-Signature", signPaystack(SIGNING_SECRET, body2, t))
+      .send(body2);
+    expect(r2.status).toBe(200);
+    expect(r2.body).toEqual({
+      status: "duplicate",
+      eventId: r1.body.eventId,
+    });
+
+    const events = await query<{ n: number }>(
+      "SELECT count(*)::int AS n FROM events",
+    );
+    expect(events.rows[0]?.n).toBe(1);
+  });
+
+  it("non-conforming data.id → provider_event_id NULL, ingest still 200", async () => {
+    await seedSource(VALID_TOKEN, true, SIGNING_SECRET, "paystack");
+
+    const body =
+      '{"event":"charge.success","data":{"id":"bad id with spaces!"}}';
+    const t = nowSeconds();
+
+    const res = await request(app)
+      .post(`/in/${VALID_TOKEN}`)
+      .set("Content-Type", "application/json")
+      .set("Paystack-Signature", signPaystack(SIGNING_SECRET, body, t))
+      .send(body);
+
+    expect(res.status).toBe(200);
+    expect(res.body).toMatchObject({ status: "created" });
+
+    const row = await query<{ provider_event_id: string | null }>(
+      "SELECT provider_event_id FROM events WHERE id = $1",
+      [res.body.eventId],
+    );
+    expect(row.rows[0]?.provider_event_id).toBeNull();
+  });
+
+  it("falls back to data.reference when data.id is absent", async () => {
+    await seedSource(VALID_TOKEN, true, SIGNING_SECRET, "paystack");
+
+    const body = '{"event":"charge.success","data":{"reference":"ref_only_1"}}';
+    const t = nowSeconds();
+
+    const res = await request(app)
+      .post(`/in/${VALID_TOKEN}`)
+      .set("Content-Type", "application/json")
+      .set("Paystack-Signature", signPaystack(SIGNING_SECRET, body, t))
+      .send(body);
+
+    expect(res.status).toBe(200);
+
+    const row = await query<{ provider_event_id: string | null }>(
+      "SELECT provider_event_id FROM events WHERE id = $1",
+      [res.body.eventId],
+    );
+    expect(row.rows[0]?.provider_event_id).toBe("ref_only_1");
+  });
 });
