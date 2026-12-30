@@ -9,6 +9,7 @@ export interface ProviderVerifier {
     now?: number;
   }): boolean;
   extractProviderEventId(body: Buffer): string | null;
+  dedupeIdentity(body: Buffer): string | null;
 }
 
 const GENERIC_SIGNATURE_HEADER = "x-webhook-signature";
@@ -22,6 +23,7 @@ export const PROVIDERS: Record<string, ProviderVerifier> = {
       return sig !== undefined && verifyHmacSha256Hex(secret, body, sig);
     },
     extractProviderEventId: () => null,
+    dedupeIdentity: () => null,
   },
   paystack: {
     verify: ({ secret, body, getHeader, now }) => {
@@ -34,5 +36,6 @@ export const PROVIDERS: Record<string, ProviderVerifier> = {
       return legacy !== undefined && verifyHmacSha512Hex(secret, body, legacy);
     },
     extractProviderEventId: extractPaystackEventId,
+    dedupeIdentity: () => null,
   },
 };

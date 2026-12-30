@@ -42,12 +42,11 @@ function parsePaystackHeader(headerValue: string): ParsedHeader | null {
 }
 
 /**
- *  * Verify the current `Paystack-Signature` header (t=<ts>,v1=<kid>:<hex>,…).
- *   *
- *    * Per Paystack's docs: HMAC-SHA512, lowercase hex (128 chars), signed content
- *     * is "<t>." followed by the raw body bytes, key is the whole signing secret
- *      * including any "whsec_" prefix, reject when |now − t| > 300s. Multiple v1
- *       * entries exist during secret rotation — any match passes.
+ * Verify the current `Paystack-Signature` header (t=<ts>,v1=<kid>:<hex>,…).
+ * Per Paystack's docs: HMAC-SHA512, lowercase hex (128 chars), signed content
+ * is "<t>." followed by the raw body bytes, key is the whole signing secret
+ * including any "whsec_" prefix, reject when |now − t| > 300s. Multiple v1
+ * entries exist during secret rotation — any match passes.
  **/
 
 export function verifyPaystackSignature(
@@ -79,13 +78,21 @@ export function verifyPaystackSignature(
   return false;
 }
 
-/**
- *  * Extract the provider event id from a Paystack webhook body.
- *   * `data.id` first (Paystack's event id), `data.reference` as fallback.
- *    * Returns null for absent/unparseable bodies — never throws (extraction
- *     * must not fail ingest; verification is the gate).
- */
+function asExtractableString(value: unknown): string | null {
+  if (typeof value === "string") return value.length > 0 ? value : null;
+  if (typeof value === "number" && Number.isFinite(value)) return String(value);
+  return null;
+}
 
+/**
+ * Extract the provider event id from a Paystack webhook body — for tracing
+ * and the events.provider_event_id column, NOT for dedupe.
+ *
+ * Accepts only strings and numbers: an object would stringify to
+ * "[object Object]" and store garbage, and would collide as a dedupe
+ * identity (see providers.ts). Empty string / non-finite number → null.
+ * data.id first, data.reference as fallback.
+ */
 export function extractPaystackEventId(body: Buffer): string | null {
   try {
     const parsed: unknown = JSON.parse(body.toString("utf8"));
@@ -93,10 +100,7 @@ export function extractPaystackEventId(body: Buffer): string | null {
     const data = (parsed as { data?: unknown }).data;
     if (typeof data !== "object" || data === null) return null;
     const { id, reference } = data as { id?: unknown; reference?: unknown };
-    const raw = id ?? reference;
-    if (raw === undefined || raw === null) return null;
-    const str = String(raw);
-    return str.length > 0 ? str : null;
+    return asExtractableString(id) ?? asExtractableString(reference);
   } catch {
     return null;
   }

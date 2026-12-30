@@ -87,8 +87,10 @@ export const createHandleIngest =
         extractedProviderEventId,
       );
 
+      const dedupeIdentity = providerEntry?.dedupeIdentitiy(body) ?? null;
+
       const dedupeKey = computeDedupeKey({
-        providerEventId: extractedProviderEventId,
+        providerEventId: dedupeIdentity,
         body,
       });
       const bodyHash = bodySha256(body);
